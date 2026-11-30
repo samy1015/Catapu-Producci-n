@@ -1838,6 +1838,11 @@ main {
    eje a dejar de ser "visible" (mismo quirk que #tk-detalle-contenedor
    más abajo) — sin este override, el panel recorta el desplegable de
    "Mensaje" apenas se abre cerca del borde inferior. */
+/* Aceptar/Limpiar un poco separados del campo de escaneo. */
+.escaneo-acciones {
+  margin-top: 16px;
+}
+
 #panel-escaneo,
 #panel-entregas { /* ídem con el desplegable "Modelo" de Equipos por técnico */
   overflow-x: visible;
@@ -1864,6 +1869,14 @@ main {
   padding: 3px 6px;
   font-size: 12px;
   line-height: 1.4;
+}
+
+.tk-escaneo-mancha {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
 }
 
 .tk-escaneo-reparacion {

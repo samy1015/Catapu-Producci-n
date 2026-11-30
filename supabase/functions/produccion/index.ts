@@ -28,7 +28,8 @@
 //   ?accion=reparaciones[&desde=AAAA-MM-DD][&hasta=AAAA-MM-DD] -> pestaña "REPARADOS"
 //   POST {accion:"registrarEntregas", modo:"abrir"|"cerrar", imeis, tecnico?, categoria?}
 //        -> "EQUI. POR TEC." (abrir/cerrar). Al cerrar, además: REPARADOS (si
-//           hubo reparación) y "2026" (chequeo/batería si es LOTE+ENCAJE; mensaje)
+//           hubo reparación) y "2026" (chequeo/batería si es LOTE+ENCAJE; mensaje;
+//           mancha de cámara)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
 // ============================================================
 
@@ -687,7 +688,7 @@ async function entregas() {
 // Escaneo: abrir / cerrar equipos
 // ------------------------------------------------------------
 type ItemCierre = {
-  imei: string; mensaje: string; destino: string; reparacion: string;
+  imei: string; mensaje: string; destino: string; mancha: string; reparacion: string;
   categoria: string; tecnicoReparacion: string; modelo: string;
 };
 
@@ -703,7 +704,8 @@ async function registrarEntregas(c: any) {
   if (c.modo === "cerrar") {
     const items: ItemCierre[] = lista
       .map((o: any) => ({
-        imei: t(o?.imei), mensaje: t(o?.mensaje), destino: t(o?.destino), reparacion: t(o?.reparacion),
+        imei: t(o?.imei), mensaje: t(o?.mensaje), destino: t(o?.destino), mancha: t(o?.mancha).toUpperCase(),
+        reparacion: t(o?.reparacion),
         categoria: t(o?.categoria), tecnicoReparacion: t(o?.tecnicoReparacion), modelo: t(o?.modelo),
       }))
       .filter((o: ItemCierre) => o.imei);
@@ -809,11 +811,12 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
 
     cerrados.push(item.imei);
     const esLoteEncaje = sinTildes(texto(colOrigen[r])) === "LOTE" && sinTildes(item.destino) === "ENCAJE";
-    if (esLoteEncaje || item.mensaje) {
+    if (esLoteEncaje || item.mensaje || item.mancha) {
       paraTaller.push({
         imei: item.imei,
         tecnicoChequeo: esLoteEncaje ? texto(colTecnico[r]).toUpperCase() : "",
         mensaje: item.mensaje,
+        mancha: item.mancha,
       });
     }
     // Si no se eligió quién reparó, se asume el técnico que tenía el equipo.
@@ -863,13 +866,19 @@ function porcentajeBateria(v: Celda): number | null {
 //       vacío       -> no se toca la batería (se avisa).
 // - Si trae mensaje (cualquier origen/destino): va en MENSAJE,
 //   reemplazando lo que hubiera.
-type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string };
+// - Si se marcó mancha de cámara: "LEVE" en MANCHA DE CAMARA.
+type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string; mancha: string };
 const COLUMNAS_CHEQUEO_TALLER = ["% BATERIA", "FECHA CAMBIO BATERIA", "BATERIA", "FECHA DE CHEQUEO", "CHEQUEO"];
 
 async function anotarEnTaller(libro: string, equipos: EquipoTaller[]) {
   const hayChequeos = equipos.some((e) => e.tecnicoChequeo);
   const hayMensajes = equipos.some((e) => e.mensaje);
-  const columnas = [...(hayChequeos ? COLUMNAS_CHEQUEO_TALLER : []), ...(hayMensajes ? ["MENSAJE"] : [])];
+  const hayManchas = equipos.some((e) => e.mancha);
+  const columnas = [
+    ...(hayChequeos ? COLUMNAS_CHEQUEO_TALLER : []),
+    ...(hayMensajes ? ["MENSAJE"] : []),
+    ...(hayManchas ? ["MANCHA DE CAMARA"] : []),
+  ];
   const leer = hayChequeos ? ["% BATERIA"] : [];
   const { indice, valores: leidos, filaPorImei } = await leerTallerPorImei(libro, columnas, leer);
 
@@ -881,10 +890,11 @@ async function anotarEnTaller(libro: string, equipos: EquipoTaller[]) {
   const cambios = new Map<number, Celda[]>();
   const anotados: string[] = [];
   const mensajes: string[] = [];
+  const manchas: string[] = [];
   const noEstan: string[] = [];
   const sinPorcentaje: string[] = [];
 
-  for (const { imei, tecnicoChequeo, mensaje } of equipos) {
+  for (const { imei, tecnicoChequeo, mensaje, mancha } of equipos) {
     const r = filaPorImei.get(imei);
     if (r === undefined) {
       noEstan.push(imei);
@@ -910,6 +920,10 @@ async function anotarEnTaller(libro: string, equipos: EquipoTaller[]) {
       poner(fila, "MENSAJE", mensaje);
       mensajes.push(imei);
     }
+    if (mancha) {
+      poner(fila, "MANCHA DE CAMARA", mancha);
+      manchas.push(imei);
+    }
     cambios.set(r + 2, fila);
   }
 
@@ -921,7 +935,7 @@ async function anotarEnTaller(libro: string, equipos: EquipoTaller[]) {
     }
     await escribirFilasSueltas(libro, HOJA_TALLER, cambios, colMin, ancho, formatos);
   }
-  return { anotados, mensajes, noEstan, sinPorcentaje };
+  return { anotados, mensajes, manchas, noEstan, sinPorcentaje };
 }
 
 // Escribe filas que no están juntas (fila de Excel -> valores desde

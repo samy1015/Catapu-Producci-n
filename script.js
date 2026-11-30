@@ -637,7 +637,7 @@ function aplicarFiltrosYRenderizar() {
 
   if (desde && hasta && desde > hasta) {
     el.avisoRango.hidden = false;
-    renderizarResumen([], [], []);
+    renderizarResumen([], []);
     return;
   }
   el.avisoRango.hidden = true;
@@ -649,7 +649,7 @@ function aplicarFiltrosYRenderizar() {
   const registrosChequeo = base.filter(
     (r) => r.tecnicoChequeo && fechaDentroDeRango(r.fechaChequeo, desde, hasta)
   );
-  renderizarResumen(registrosChequeo, registrosBateria, encajadosEnRango(registrosChequeo, desde, hasta));
+  renderizarResumen(registrosBateria, encajadosEnRango(registrosChequeo, desde, hasta));
 }
 
 // "Equipos encajados" junta dos fuentes, cortadas en una fecha para no
@@ -690,16 +690,19 @@ function encajadosEnRango(registrosChequeo, desde, hasta) {
   return deHojas.concat(deEqui);
 }
 
-// Todo el Resumen sale de los equipos CHEQUEADOS (un equipo chequeado
-// queda listo para encajar), salvo el ranking de cambios de batería.
+// Todo el Resumen sale de los equipos encajados (ver encajadosEnRango),
+// salvo el ranking de cambios de batería.
 // Clic en un técnico de "Equipos chequeados" -> la tabla de modelos
 // muestra solo sus equipos ("Encajados por JACK G."). Clic en "Equipos
 // encajados" (arriba a la derecha) vuelve a la lista general.
 let tecnicoChequeoSeleccionado = null;
 let ultimosEncajados = [];
 
-function renderizarResumen(registrosChequeo, registrosBateria, encajados) {
-  const porTecnicoChequeo = contarPorCampo(registrosChequeo, "tecnicoChequeo");
+// "Equipos chequeados" sale de la misma lista que "Equipos encajados"
+// (ver encajadosEnRango): hasta el 24/11/2026 de las pestañas de años,
+// desde el 25/11/2026 de los cierres con destino ENCAJE de "EQUI. POR TEC.".
+function renderizarResumen(registrosBateria, encajados) {
+  const porTecnicoChequeo = contarPorCampo(encajados, "tecnico");
   ultimosEncajados = encajados;
   // Si al cambiar fechas/lote el técnico elegido ya no tiene equipos, se vuelve a la lista general.
   if (tecnicoChequeoSeleccionado && !porTecnicoChequeo.some(([n]) => n === tecnicoChequeoSeleccionado)) {
@@ -707,10 +710,10 @@ function renderizarResumen(registrosChequeo, registrosBateria, encajados) {
   }
 
   el.statEncajados.textContent = encajados.length;
-  el.statChequeosRanking.textContent = registrosChequeo.length;
+  el.statChequeosRanking.textContent = encajados.length;
   el.statBaterias.textContent = registrosBateria.length;
 
-  renderizarBarrasVerticales(el.barrasChequeo, porTecnicoChequeo, registrosChequeo.length);
+  renderizarBarrasVerticales(el.barrasChequeo, porTecnicoChequeo, encajados.length);
   renderizarRanking(el.rankingBateria, contarPorCampo(registrosBateria, "tecnicoBateria"));
   renderizarRanking(el.rankingChequeo, porTecnicoChequeo, { seleccionable: true, seleccionado: tecnicoChequeoSeleccionado });
   renderizarModelosEncajados();
@@ -1077,7 +1080,7 @@ function opcionesSelect(placeholder, valores, elegido) {
 function renderizarListaEscaneo() {
   el.escaneoLista.hidden = escaneoImeis.length === 0;
   el.escaneoLista.innerHTML = escaneoImeis
-    .map(({ imei, mensaje, destino, reparacion, categoria, tecnicoReparacion }, indice) => {
+    .map(({ imei, mensaje, destino, mancha, reparacion, categoria, tecnicoReparacion }, indice) => {
       const camposCierre =
         escaneoModo === "cerrar"
           ? `
@@ -1098,6 +1101,9 @@ function renderizarListaEscaneo() {
         <select class="tk-escaneo-campo" data-indice="${indice}" data-campo="destino" aria-label="Destino de ${escaparHtml(imei)}">
           ${opcionesSelect("Destino…", ESCANEO_DESTINOS, destino)}
         </select>
+        <label class="tk-escaneo-campo tk-escaneo-mancha" title="Mancha de cámara (hoja 2026)">
+          <input type="checkbox" data-indice="${indice}" ${mancha ? "checked" : ""} /> Mancha leve
+        </label>
         <input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="reparacion"
                placeholder="Reparación" value="${escaparHtml(reparacion)}" aria-label="Reparación de ${escaparHtml(imei)}" />
         <select class="tk-escaneo-campo" data-indice="${indice}" data-campo="categoria" aria-label="Categoría de ${escaparHtml(imei)}">
@@ -1146,7 +1152,7 @@ function agregarImeiEscaneo(valorCrudo) {
 }
 
 function nuevoItemEscaneo(imei) {
-  return { imei, mensaje: [], destino: "Encaje", reparacion: "", categoria: "", tecnicoReparacion: "" };
+  return { imei, mensaje: [], destino: "Encaje", mancha: false, reparacion: "", categoria: "", tecnicoReparacion: "" };
 }
 
 // Lista pegada (una por línea, o separada por espacios/comas/punto y coma).
@@ -1257,6 +1263,7 @@ async function aceptarEscaneo() {
       imei: item.imei,
       mensaje: item.mensaje.slice().sort((a, b) => a - b).join(" - "),
       destino: item.destino,
+      mancha: item.mancha ? "LEVE" : "",
       reparacion: item.reparacion.trim(),
       categoria: item.categoria,
       tecnicoReparacion: item.tecnicoReparacion.toUpperCase(),
@@ -1289,6 +1296,7 @@ async function aceptarEscaneo() {
       } else if (t) {
         if (t.anotados.length) taller += ` ${t.anotados.length} chequeo(s) anotado(s) en 2026.`;
         if (t.mensajes?.length) taller += ` ${t.mensajes.length} mensaje(s) agregado(s) en 2026.`;
+        if (t.manchas?.length) taller += ` ${t.manchas.length} mancha(s) de cámara anotada(s) en 2026.`;
         if (t.noEstan.length) taller += ` No están en la hoja 2026: ${t.noEstan.join(", ")}.`;
         if (t.sinPorcentaje.length) taller += ` Sin "% BATERIA" (batería no anotada): ${t.sinPorcentaje.join(", ")}.`;
         problemaTaller = t.noEstan.length > 0 || t.sinPorcentaje.length > 0;
@@ -1735,6 +1743,12 @@ el.escaneoLista.addEventListener("change", (evento) => {
     }
     casilla.closest(".tk-mensaje-dropdown").querySelector(".tk-mensaje-dropdown-boton").textContent =
       etiquetaMensaje(item.mensaje);
+    return;
+  }
+  const mancha = evento.target.closest(".tk-escaneo-mancha input");
+  if (mancha) {
+    const item = escaneoImeis[Number(mancha.dataset.indice)];
+    if (item) item.mancha = mancha.checked;
     return;
   }
   const campo = evento.target.closest("select.tk-escaneo-campo");
