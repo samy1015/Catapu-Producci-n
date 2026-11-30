@@ -28,8 +28,8 @@
 //   ?accion=reparaciones[&desde=AAAA-MM-DD][&hasta=AAAA-MM-DD] -> pestaña "REPARADOS"
 //   POST {accion:"registrarEntregas", modo:"abrir"|"cerrar", imeis, tecnico?, categoria?}
 //        -> "EQUI. POR TEC." (abrir/cerrar). Al cerrar, además: REPARADOS (si
-//           hubo reparación) y "2026" (chequeo/batería si es LOTE+ENCAJE; mensaje;
-//           mancha de cámara)
+//           hubo reparación), PIEZA / MUERTOS (según el destino) y "2026"
+//           (chequeo/batería si es LOTE+ENCAJE; mensaje; mancha de cámara)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
 // ============================================================
 
@@ -56,6 +56,8 @@ const ARCHIVO = entorno.env.get("MS_ARCHIVO") ?? "PRODUCCION.xlsx";
 const HOJA_TALLER = "2026";
 const HOJA_ENTREGAS = "EQUI. POR TEC.";
 const HOJA_REPARADOS = "REPARADOS";
+const HOJA_PIEZA = "PIEZA";
+const HOJA_MUERTOS = "MUERTOS";
 const MAX_RESULTADOS_IMEI = 20;
 
 // Perú no tiene horario de verano: siempre UTC-5.
@@ -690,6 +692,7 @@ async function entregas() {
 type ItemCierre = {
   imei: string; mensaje: string; destino: string; mancha: string; reparacion: string;
   categoria: string; tecnicoReparacion: string; modelo: string;
+  detalle: string; lote: string; // observación (Pieza) o motivo (Muertos); lote de 2026
 };
 
 async function registrarEntregas(c: any) {
@@ -707,6 +710,7 @@ async function registrarEntregas(c: any) {
         imei: t(o?.imei), mensaje: t(o?.mensaje), destino: t(o?.destino), mancha: t(o?.mancha).toUpperCase(),
         reparacion: t(o?.reparacion),
         categoria: t(o?.categoria), tecnicoReparacion: t(o?.tecnicoReparacion), modelo: t(o?.modelo),
+        detalle: t(o?.detalle).toUpperCase(), lote: t(o?.lote),
       }))
       .filter((o: ItemCierre) => o.imei);
     if (!items.length) throw new Error("No hay ningún IMEI para procesar.");
@@ -782,6 +786,8 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   const cerrados: string[] = [];
   const noEncontrados: string[] = [];
   const reparaciones: { item: ItemCierre; tecnico: string }[] = [];
+  const aPieza: { item: ItemCierre; tecnico: string }[] = [];
+  const aMuertos: ItemCierre[] = [];
   const yaCerradas = new Set<number>();
   const usadas = [iEstado, iFechaC, iHoraC, iMensaje, iDestino].filter((i) => i !== -1);
   const colMin = Math.min(...usadas), colMax = Math.max(...usadas);
@@ -821,6 +827,9 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
     }
     // Si no se eligió quién reparó, se asume el técnico que tenía el equipo.
     if (item.reparacion) reparaciones.push({ item, tecnico: item.tecnicoReparacion || texto(colTecnico[r]) });
+    const destino = sinTildes(item.destino);
+    if (destino === "PIEZA") aPieza.push({ item, tecnico: texto(colTecnico[r]).toUpperCase() });
+    if (destino === "MUERTOS") aMuertos.push(item);
   }
 
   // FECHA C./HORA C. reciben su formato (es el de toda la columna).
@@ -830,6 +839,17 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   });
 
   if (reparaciones.length) await anotarReparaciones(libro, reparaciones);
+
+  // PIEZA y MUERTOS: el cierre ya quedó guardado; si fallan, solo se avisa.
+  const intentar = async (fn: () => Promise<number>) => {
+    try {
+      return await fn();
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  };
+  const piezas = aPieza.length ? await intentar(() => anotarPiezas(libro, aPieza)) : 0;
+  const muertos = aMuertos.length ? await intentar(() => anotarMuertos(libro, aMuertos)) : 0;
 
   // Lo de "2026" va al final y aparte: si falla, el cierre ya quedó
   // guardado y solo se avisa.
@@ -841,7 +861,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
       taller = { error: (err as Error).message };
     }
   }
-  return { ok: true, cerrados, noEncontrados, reparados: reparaciones.length, taller };
+  return { ok: true, cerrados, noEncontrados, reparados: reparaciones.length, piezas, muertos, taller };
 }
 
 function sinTildes(v: string) {
@@ -1045,6 +1065,86 @@ async function pulirEquipos(libro: string, imeis: string[], pulidor: string) {
 
   if (cambios.size) await escribirFilasSueltas(libro, hoja, cambios, colMin, ancho, { [iFecha - colMin]: "dd/mm/yyyy" });
   return { ok: true, pulidos, noEncontrados, yaPulidos };
+}
+
+// ------------------------------------------------------------
+// PIEZA y MUERTOS (tablas de Excel)
+// ------------------------------------------------------------
+// Agrega filas al final de la (primera) tabla de la hoja, así la tabla
+// crece sola y mantiene su formato. `armar` llena `fila` (vacía, del
+// ancho de la tabla) usando `col("NOMBRE")` para ubicar columnas; recibe
+// también la fila de Excel donde va a quedar y los valores actuales de
+// la tabla. `formatos`: {nombre de columna: formato}.
+async function agregarATabla(
+  libro: string, hoja: string, cantidad: number,
+  armar: (fila: Celda[], col: (...nombres: string[]) => number, filaExcel: number, i: number, datos: Celda[][]) => void,
+  formatos: Record<string, string>,
+) {
+  const tablas = await graph(`${rutaHoja(libro, hoja)}/tables?$select=name`);
+  const tabla = tablas.value?.[0]?.name;
+  if (!tabla) throw new Error(`La pestaña "${hoja}" no tiene una tabla de Excel.`);
+  const base = `${rutaHoja(libro, hoja)}/tables/${encodeURIComponent(tabla)}`;
+  const rango = await graph(`${base}/range?$select=address,values`);
+  const m = String(rango.address).match(/!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/);
+  if (!m) throw new Error(`No se entiende el rango de la tabla de "${hoja}".`);
+  const colInicio = numeroColumna(m[1]), filaFin = Number(m[4]);
+  const [cabeceraCruda, ...datos] = rango.values as Celda[][];
+  const cabecera = cabeceraCruda.map((v) => normalizarCabecera(v).replace(/\s+/g, " "));
+  const col = (...nombres: string[]) => {
+    const i = cabecera.findIndex((n) => nombres.includes(n));
+    if (i === -1) throw new Error(`Falta la columna "${nombres[0]}" en la pestaña "${hoja}".`);
+    return i;
+  };
+
+  const filas: Celda[][] = [];
+  for (let i = 0; i < cantidad; i++) {
+    const fila: Celda[] = new Array(cabecera.length).fill("");
+    armar(fila, col, filaFin + 1 + i, i, datos);
+    filas.push(fila);
+  }
+  await graph(`${base}/rows/add`, { method: "POST", body: { index: null, values: filas } });
+
+  // Formato de fecha/IMEI en las filas nuevas (por si la tabla no lo hereda).
+  for (const [nombre, formato] of Object.entries(formatos)) {
+    const letra = letraColumna(colInicio + col(nombre));
+    await graph(rangoUrl(libro, hoja, `${letra}${filaFin + 1}:${letra}${filaFin + cantidad}`), {
+      method: "PATCH",
+      body: { numberFormat: filas.map(() => [formato]) },
+    });
+  }
+  return cantidad;
+}
+
+// PIEZA: N°, FECHA, IMEI, MODELO, OBSERVACION, LOTE, RESPONSABLE y
+// "DIAS EN PIEZAS" (la misma fórmula que el resto de filas).
+async function anotarPiezas(libro: string, equipos: { item: ItemCierre; tecnico: string }[]) {
+  const hoy = Math.floor(ahoraSerial());
+  return agregarATabla(libro, HOJA_PIEZA, equipos.length, (fila, col, filaExcel, i, datos) => {
+    const iNumero = col("N°", "Nº", "NO", "N");
+    const ultimo = Math.max(0, ...datos.map((d) => Number(d[iNumero]) || 0));
+    const iFecha = col("FECHA");
+    const { item, tecnico } = equipos[i];
+    fila[iNumero] = ultimo + i + 1;
+    fila[iFecha] = hoy;
+    fila[col("IMEI")] = imeiCelda(item.imei);
+    fila[col("MODELO")] = item.modelo.toUpperCase();
+    fila[col("OBSERVACION", "OBERVACION", "OBSERVACIONES")] = item.detalle;
+    fila[col("LOTE")] = item.lote.toUpperCase();
+    fila[col("RESPONSABLE")] = tecnico;
+    fila[col("DIAS EN PIEZAS")] = `=DATEDIF(${letraColumna(iFecha + 1)}${filaExcel},TODAY(),"D")`;
+  }, { FECHA: "d/m/yyyy", IMEI: "0" });
+}
+
+// MUERTOS: FECHA, MODELO, IMEI, MOTIVO.
+async function anotarMuertos(libro: string, equipos: ItemCierre[]) {
+  const hoy = Math.floor(ahoraSerial());
+  return agregarATabla(libro, HOJA_MUERTOS, equipos.length, (fila, col, _filaExcel, i) => {
+    const item = equipos[i];
+    fila[col("FECHA")] = hoy;
+    fila[col("MODELO")] = item.modelo.toUpperCase();
+    fila[col("IMEI")] = imeiCelda(item.imei);
+    fila[col("MOTIVO")] = item.detalle;
+  }, { FECHA: "d/m/yyyy", IMEI: "0" });
 }
 
 // ------------------------------------------------------------

@@ -1056,6 +1056,9 @@ function renderizarTablaEntregas(filas) {
 // ============================================================
 const ESCANEO_DESTINOS = ["Encaje", "Reparación", "Pieza", "Muertos"];
 const ESCANEO_CATEGORIAS_REPARACION = ["Lote", "Reparación"];
+// Con destino Pieza o Muertos, el campo de texto ya no es "Reparación":
+// es la observación (pieza que falta) o el motivo, y va a esas hojas.
+const ESCANEO_DETALLE_POR_DESTINO = { Pieza: "Observación (pieza)", Muertos: "Motivo" };
 
 // Misma lista que el selector "Técnico" del modo Abrir (index.html).
 function tecnicosEscaneo() {
@@ -1080,7 +1083,7 @@ function opcionesSelect(placeholder, valores, elegido) {
 function renderizarListaEscaneo() {
   el.escaneoLista.hidden = escaneoImeis.length === 0;
   el.escaneoLista.innerHTML = escaneoImeis
-    .map(({ imei, mensaje, destino, mancha, reparacion, categoria, tecnicoReparacion }, indice) => {
+    .map(({ imei, mensaje, destino, mancha, reparacion, detalle, categoria, tecnicoReparacion }, indice) => {
       const camposCierre =
         escaneoModo === "cerrar"
           ? `
@@ -1104,7 +1107,12 @@ function renderizarListaEscaneo() {
         <label class="tk-escaneo-campo tk-escaneo-mancha" title="Mancha de cámara (hoja 2026)">
           <input type="checkbox" data-indice="${indice}" ${mancha ? "checked" : ""} /> Mancha leve
         </label>
-        <input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="reparacion"
+        ${
+          ESCANEO_DETALLE_POR_DESTINO[destino]
+            ? `<input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="detalle"
+               placeholder="${ESCANEO_DETALLE_POR_DESTINO[destino]}" value="${escaparHtml(detalle)}"
+               aria-label="${ESCANEO_DETALLE_POR_DESTINO[destino]} de ${escaparHtml(imei)}" />`
+            : `<input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="reparacion"
                placeholder="Reparación" value="${escaparHtml(reparacion)}" aria-label="Reparación de ${escaparHtml(imei)}" />
         <select class="tk-escaneo-campo" data-indice="${indice}" data-campo="categoria" aria-label="Categoría de ${escaparHtml(imei)}">
           ${opcionesSelect("Categoría…", ESCANEO_CATEGORIAS_REPARACION, categoria)}
@@ -1112,6 +1120,7 @@ function renderizarListaEscaneo() {
         <select class="tk-escaneo-campo" data-indice="${indice}" data-campo="tecnicoReparacion" aria-label="Técnico que reparó ${escaparHtml(imei)}">
           ${opcionesSelect("Técnico…", tecnicosEscaneo(), tecnicoReparacion)}
         </select>`
+        }`
           : "";
       return `
       <div class="tk-foto-seleccionada">
@@ -1152,7 +1161,7 @@ function agregarImeiEscaneo(valorCrudo) {
 }
 
 function nuevoItemEscaneo(imei) {
-  return { imei, mensaje: [], destino: "Encaje", mancha: false, reparacion: "", categoria: "", tecnicoReparacion: "" };
+  return { imei, mensaje: [], destino: "Encaje", mancha: false, reparacion: "", detalle: "", categoria: "", tecnicoReparacion: "" };
 }
 
 // Lista pegada (una por línea, o separada por espacios/comas/punto y coma).
@@ -1253,7 +1262,15 @@ async function aceptarEscaneo() {
     cuerpo.categoria = categoria;
     cuerpo.imeis = escaneoImeis.map((item) => item.imei);
   } else {
-    const sinCategoria = escaneoImeis.filter((item) => item.reparacion.trim() && !item.categoria);
+    const conDetalle = (item) => Boolean(ESCANEO_DETALLE_POR_DESTINO[item.destino]);
+    const sinDetalle = escaneoImeis.filter((item) => conDetalle(item) && !item.detalle.trim());
+    if (sinDetalle.length) {
+      el.escaneoStatus.textContent =
+        "Falta la observación (Pieza) o el motivo (Muertos) de: " + sinDetalle.map((item) => item.imei).join(", ") + ".";
+      el.escaneoStatus.classList.add("is-error");
+      return;
+    }
+    const sinCategoria = escaneoImeis.filter((item) => !conDetalle(item) && item.reparacion.trim() && !item.categoria);
     if (sinCategoria.length) {
       el.escaneoStatus.textContent = `Elige la categoría de la reparación de: ${sinCategoria.map((item) => item.imei).join(", ")}.`;
       el.escaneoStatus.classList.add("is-error");
@@ -1264,7 +1281,10 @@ async function aceptarEscaneo() {
       mensaje: item.mensaje.slice().sort((a, b) => a - b).join(" - "),
       destino: item.destino,
       mancha: item.mancha ? "LEVE" : "",
-      reparacion: item.reparacion.trim(),
+      // Pieza/Muertos no registran reparación: su texto va como observación/motivo.
+      reparacion: conDetalle(item) ? "" : item.reparacion.trim(),
+      detalle: conDetalle(item) ? item.detalle.trim().toUpperCase() : "",
+      lote: (mapaImeiTaller.get(item.imei) || {}).lote || "",
       categoria: item.categoria,
       tecnicoReparacion: item.tecnicoReparacion.toUpperCase(),
       modelo: (mapaImeiTaller.get(item.imei) || {}).modelo || "",
@@ -1301,8 +1321,19 @@ async function aceptarEscaneo() {
         if (t.sinPorcentaje.length) taller += ` Sin "% BATERIA" (batería no anotada): ${t.sinPorcentaje.join(", ")}.`;
         problemaTaller = t.noEstan.length > 0 || t.sinPorcentaje.length > 0;
       }
-      el.escaneoStatus.textContent = `${datos.cerrados.length} cerrado(s).${reparados}${taller}${aviso}`;
-      if (datos.noEncontrados.length || problemaTaller) el.escaneoStatus.classList.add("is-error");
+      // Hojas PIEZA y MUERTOS: número de filas agregadas, o el error.
+      let otras = "";
+      let problemaOtras = false;
+      for (const [clave, hoja] of [["piezas", "PIEZA"], ["muertos", "MUERTOS"]]) {
+        const r = datos[clave];
+        if (typeof r === "number" && r) otras += ` ${r} agregado(s) en ${hoja}.`;
+        else if (r?.error) {
+          otras += ` No se pudo anotar en ${hoja} (${r.error}).`;
+          problemaOtras = true;
+        }
+      }
+      el.escaneoStatus.textContent = `${datos.cerrados.length} cerrado(s).${reparados}${otras}${taller}${aviso}`;
+      if (datos.noEncontrados.length || problemaTaller || problemaOtras) el.escaneoStatus.classList.add("is-error");
     }
 
     // La tabla se actualiza al toque con lo que se acaba de guardar, y
@@ -1755,6 +1786,8 @@ el.escaneoLista.addEventListener("change", (evento) => {
   if (campo) {
     const item = escaneoImeis[Number(campo.dataset.indice)];
     if (item) item[campo.dataset.campo] = campo.value;
+    // El destino cambia qué campos se muestran (Reparación / Observación / Motivo).
+    if (campo.dataset.campo === "destino") renderizarListaEscaneo();
   }
 });
 el.escaneoLista.addEventListener("input", (evento) => {
