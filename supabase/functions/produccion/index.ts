@@ -303,18 +303,20 @@ async function conSesion<T>(fn: (libro: string) => Promise<T>): Promise<T> {
 // Primero prueba la ruta exacta (MS_ARCHIVO); si no está ahí, lo busca
 // por nombre en todo el OneDrive (puede estar dentro de una carpeta).
 async function ubicarArchivo(drive: string): Promise<{ id: string; ruta: string }> {
-  try {
-    await graph(`${drive}?$select=id`);
-  } catch (err) {
-    throw new Error(`No se encontró el OneDrive de "${USUARIO}". ${(err as Error).message}`);
-  }
-
   const ruta = ARCHIVO.split("/").map(encodeURIComponent).join("/");
   try {
     const item = await graph(`${drive}/root:/${ruta}?$select=id,name,parentReference`);
     return { id: item.id, ruta: ARCHIVO };
   } catch (err) {
-    if (!String((err as Error).message).includes("(404)")) throw err;
+    if (!String((err as Error).message).includes("(404)")) {
+      // Solo si falla se revisa el OneDrive en sí, para dar un error claro.
+      try {
+        await graph(`${drive}?$select=id`);
+      } catch (e) {
+        throw new Error(`No se encontró el OneDrive de "${USUARIO}". ${(e as Error).message}`);
+      }
+      throw err;
+    }
   }
 
   // Se recorren las carpetas, nivel por nivel (el buscador de OneDrive no
@@ -361,26 +363,31 @@ async function leerRango(libro: string, hoja: string, direccion: string): Promis
   return r.values || [];
 }
 
+// Formato y valores en UN solo PATCH (cada llamada a Excel tarda ~3 s
+// en OneDrive personal, así que lo que cuenta es la cantidad de
+// llamadas). Un null en values o numberFormat deja esa celda como está
+// (probado: no pisa ni el valor ni el formato).
 async function escribirRango(libro: string, hoja: string, direccion: string, values: Celda[][], numberFormat?: (string | null)[][]) {
-  // Primero el formato (columna por columna, solo donde se indicó) y
-  // después los valores: si van juntos en un mismo PATCH, Excel a veces
-  // deja el formato viejo de la columna (ej. "4:57 PM" en vez de "16:57").
-  if (numberFormat) {
-    const m = direccion.match(/^([A-Z]+)(\d+)/)!;
-    const colInicio = numeroColumna(m[1]), filaInicio = Number(m[2]);
-    const ancho = numberFormat[0]?.length || 0;
-    for (let j = 0; j < ancho; j++) {
-      const formatos = numberFormat.map((f) => f[j]);
-      if (formatos.every((f) => f === null)) continue;
-      const letra = letraColumna(colInicio + j);
-      const rango = `${letra}${filaInicio}:${letra}${filaInicio + numberFormat.length - 1}`;
-      await graph(rangoUrl(libro, hoja, rango), {
-        method: "PATCH",
-        body: { numberFormat: formatos.map((f) => [f ?? "General"]) },
-      });
-    }
-  }
-  await graph(rangoUrl(libro, hoja, direccion), { method: "PATCH", body: { values } });
+  const conFormato = numberFormat?.some((f) => f.some((x) => x !== null));
+  await graph(rangoUrl(libro, hoja, direccion), {
+    method: "PATCH",
+    body: conFormato ? { numberFormat, values } : { values },
+  });
+}
+
+// Cabecera (fila 1, hasta AZ) y tamaño de una hoja, en paralelo.
+async function tamanoYCabecera(libro: string, hoja: string) {
+  const [tamano, filas] = await Promise.all([tamanoUsado(libro, hoja), leerRango(libro, hoja, "A1:AZ1")]);
+  return { ...tamano, cabecera: (filas[0] || []).map((v) => normalizarCabecera(v).replace(/\s+/g, " ")) };
+}
+
+// Arranca una lectura ya, para usarla más tarde (await). Si falla antes
+// de que alguien la espere, no se cae la función: el error sale recién
+// en el await.
+function adelantar<T>(fn: () => Promise<T>): Promise<T> {
+  const p = fn();
+  p.catch(() => {});
+  return p;
 }
 
 // Lee solo las columnas pedidas (una petición por columna, en paralelo):
@@ -769,6 +776,22 @@ async function escribirFilasNuevas(
 }
 
 async function cerrarEquipos(libro: string, items: ItemCierre[]) {
+  // Cada llamada a Excel tarda ~3 s, así que todo lo que hay que LEER de
+  // las otras hojas se pide ya, en paralelo con "EQUI. POR TEC.". Se
+  // decide con lo que trae el escaneo (si un equipo resulta no ser de
+  // LOTE, se leyó "% BATERIA" de más, no pasa nada). Las escrituras sí
+  // van una por una (Excel rechaza escrituras simultáneas).
+  const destinos = items.map((i) => sinTildes(i.destino));
+  const colsTaller = columnasTaller(
+    destinos.includes("ENCAJE"), items.some((i) => i.mensaje), items.some((i) => i.mancha),
+  );
+  const lecturaTaller = colsTaller.columnas.length
+    ? adelantar(() => leerTallerPorImei(libro, colsTaller.columnas, colsTaller.leer))
+    : undefined;
+  const lecturaReparados = items.some((i) => i.reparacion) ? adelantar(() => cabeceraReparados(libro)) : undefined;
+  const lecturaPieza = destinos.includes("PIEZA") ? adelantar(() => leerTabla(libro, HOJA_PIEZA)) : undefined;
+  const lecturaMuertos = destinos.includes("MUERTOS") ? adelantar(() => leerTabla(libro, HOJA_MUERTOS)) : undefined;
+
   const { filaCabecera, cabecera, ultimaFila } = await cabeceraEntregas(libro);
   const col = (n: string) => indiceObligatorio(cabecera, n, HOJA_ENTREGAS);
   const iImei = col("IMEI"), iEstado = col("ESTADO"), iFechaC = col("FECHA C."), iHoraC = col("HORA C.");
@@ -838,7 +861,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
     [iHoraC - colMin]: "HH:mm",
   });
 
-  if (reparaciones.length) await anotarReparaciones(libro, reparaciones);
+  if (reparaciones.length) await anotarReparaciones(libro, reparaciones, lecturaReparados);
 
   // PIEZA y MUERTOS: el cierre ya quedó guardado; si fallan, solo se avisa.
   const intentar = async (fn: () => Promise<number>) => {
@@ -848,15 +871,15 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
       return { error: (err as Error).message };
     }
   };
-  const piezas = aPieza.length ? await intentar(() => anotarPiezas(libro, aPieza)) : 0;
-  const muertos = aMuertos.length ? await intentar(() => anotarMuertos(libro, aMuertos)) : 0;
+  const piezas = aPieza.length ? await intentar(() => anotarPiezas(libro, aPieza, lecturaPieza)) : 0;
+  const muertos = aMuertos.length ? await intentar(() => anotarMuertos(libro, aMuertos, lecturaMuertos)) : 0;
 
   // Lo de "2026" va al final y aparte: si falla, el cierre ya quedó
   // guardado y solo se avisa.
   let taller: Awaited<ReturnType<typeof anotarEnTaller>> | { error: string } | null = null;
   if (paraTaller.length) {
     try {
-      taller = await anotarEnTaller(libro, paraTaller);
+      taller = await anotarEnTaller(libro, paraTaller, lecturaTaller);
     } catch (err) {
       taller = { error: (err as Error).message };
     }
@@ -890,17 +913,29 @@ function porcentajeBateria(v: Celda): number | null {
 type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string; mancha: string };
 const COLUMNAS_CHEQUEO_TALLER = ["% BATERIA", "FECHA CAMBIO BATERIA", "BATERIA", "FECHA DE CHEQUEO", "CHEQUEO"];
 
-async function anotarEnTaller(libro: string, equipos: EquipoTaller[]) {
+// Columnas de "2026" que hacen falta para estos equipos (y cuáles leer).
+function columnasTaller(hayChequeos: boolean, hayMensajes: boolean, hayManchas: boolean) {
+  return {
+    columnas: [
+      ...(hayChequeos ? COLUMNAS_CHEQUEO_TALLER : []),
+      ...(hayMensajes ? ["MENSAJE"] : []),
+      ...(hayManchas ? ["MANCHA DE CAMARA"] : []),
+    ],
+    leer: hayChequeos ? ["% BATERIA"] : [],
+  };
+}
+
+// `lectura`: la lectura de "2026" ya empezada (cerrarEquipos la adelanta
+// en paralelo con la de "EQUI. POR TEC."); debe incluir estas columnas.
+async function anotarEnTaller(
+  libro: string, equipos: EquipoTaller[],
+  lectura?: ReturnType<typeof leerTallerPorImei>,
+) {
   const hayChequeos = equipos.some((e) => e.tecnicoChequeo);
   const hayMensajes = equipos.some((e) => e.mensaje);
   const hayManchas = equipos.some((e) => e.mancha);
-  const columnas = [
-    ...(hayChequeos ? COLUMNAS_CHEQUEO_TALLER : []),
-    ...(hayMensajes ? ["MENSAJE"] : []),
-    ...(hayManchas ? ["MANCHA DE CAMARA"] : []),
-  ];
-  const leer = hayChequeos ? ["% BATERIA"] : [];
-  const { indice, valores: leidos, filaPorImei } = await leerTallerPorImei(libro, columnas, leer);
+  const { columnas, leer } = columnasTaller(hayChequeos, hayMensajes, hayManchas);
+  const { indice, valores: leidos, filaPorImei } = await (lectura ?? leerTallerPorImei(libro, columnas, leer));
 
   const usadas = columnas.filter((n) => n !== "% BATERIA").map((n) => indice[n]);
   const colMin = Math.min(...usadas), ancho = Math.max(...usadas) - colMin + 1;
@@ -1010,9 +1045,7 @@ async function registrarPulidos(c: any) {
 // en 0 = fila 2 del Excel.
 async function leerTallerPorImei(libro: string, columnas: string[], leer: string[]) {
   const hoja = HOJA_TALLER;
-  const { ultimaFila, ultimaColumna } = await tamanoUsado(libro, hoja);
-  const igualar = (v: Celda) => normalizarCabecera(v).replace(/\s+/g, " ");
-  const cabecera = (await leerRango(libro, hoja, `A1:${letraColumna(ultimaColumna)}1`))[0].map(igualar);
+  const { ultimaFila, cabecera } = await tamanoYCabecera(libro, hoja);
   const indice: Record<string, number> = {};
   for (const n of columnas) indice[n] = indiceObligatorio(cabecera, n, hoja);
   const indicesImei = cabecera.map((n, i) => (n === "IMEI" || n === "IMEI 2" ? i : -1)).filter((i) => i !== -1);
@@ -1075,16 +1108,23 @@ async function pulirEquipos(libro: string, imeis: string[], pulidor: string) {
 // ancho de la tabla) usando `col("NOMBRE")` para ubicar columnas; recibe
 // también la fila de Excel donde va a quedar y los valores actuales de
 // la tabla. `formatos`: {nombre de columna: formato}.
-async function agregarATabla(
-  libro: string, hoja: string, cantidad: number,
-  armar: (fila: Celda[], col: (...nombres: string[]) => number, filaExcel: number, i: number, datos: Celda[][]) => void,
-  formatos: Record<string, string>,
-) {
+// Primera tabla de la hoja: su ruta y su rango (cabecera + datos).
+async function leerTabla(libro: string, hoja: string) {
   const tablas = await graph(`${rutaHoja(libro, hoja)}/tables?$select=name`);
   const tabla = tablas.value?.[0]?.name;
   if (!tabla) throw new Error(`La pestaña "${hoja}" no tiene una tabla de Excel.`);
   const base = `${rutaHoja(libro, hoja)}/tables/${encodeURIComponent(tabla)}`;
   const rango = await graph(`${base}/range?$select=address,values`);
+  return { base, rango };
+}
+
+async function agregarATabla(
+  libro: string, hoja: string, cantidad: number,
+  armar: (fila: Celda[], col: (...nombres: string[]) => number, filaExcel: number, i: number, datos: Celda[][]) => void,
+  formatos: Record<string, string>,
+  lectura = leerTabla(libro, hoja),
+) {
+  const { base, rango } = await lectura;
   const m = String(rango.address).match(/!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/);
   if (!m) throw new Error(`No se entiende el rango de la tabla de "${hoja}".`);
   const colInicio = numeroColumna(m[1]), filaFin = Number(m[4]);
@@ -1104,20 +1144,21 @@ async function agregarATabla(
   }
   await graph(`${base}/rows/add`, { method: "POST", body: { index: null, values: filas } });
 
-  // Formato de fecha/IMEI en las filas nuevas (por si la tabla no lo hereda).
-  for (const [nombre, formato] of Object.entries(formatos)) {
-    const letra = letraColumna(colInicio + col(nombre));
-    await graph(rangoUrl(libro, hoja, `${letra}${filaFin + 1}:${letra}${filaFin + cantidad}`), {
-      method: "PATCH",
-      body: { numberFormat: filas.map(() => [formato]) },
-    });
-  }
+  // Formato de fecha/IMEI en las filas nuevas (por si la tabla no lo
+  // hereda), en un solo PATCH: null = no tocar esa columna.
+  const formatoFila: (string | null)[] = new Array(cabecera.length).fill(null);
+  for (const [nombre, formato] of Object.entries(formatos)) formatoFila[col(nombre)] = formato;
+  const desde = letraColumna(colInicio), hasta = letraColumna(colInicio + cabecera.length - 1);
+  await graph(rangoUrl(libro, hoja, `${desde}${filaFin + 1}:${hasta}${filaFin + cantidad}`), {
+    method: "PATCH",
+    body: { numberFormat: filas.map(() => formatoFila) },
+  });
   return cantidad;
 }
 
 // PIEZA: N°, FECHA, IMEI, MODELO, OBSERVACION, LOTE, RESPONSABLE y
 // "DIAS EN PIEZAS" (la misma fórmula que el resto de filas).
-async function anotarPiezas(libro: string, equipos: { item: ItemCierre; tecnico: string }[]) {
+async function anotarPiezas(libro: string, equipos: { item: ItemCierre; tecnico: string }[], lectura?: ReturnType<typeof leerTabla>) {
   const hoy = Math.floor(ahoraSerial());
   return agregarATabla(libro, HOJA_PIEZA, equipos.length, (fila, col, filaExcel, i, datos) => {
     const iNumero = col("N°", "Nº", "NO", "N");
@@ -1132,11 +1173,11 @@ async function anotarPiezas(libro: string, equipos: { item: ItemCierre; tecnico:
     fila[col("LOTE")] = item.lote.toUpperCase();
     fila[col("RESPONSABLE")] = tecnico;
     fila[col("DIAS EN PIEZAS")] = `=DATEDIF(${letraColumna(iFecha + 1)}${filaExcel},TODAY(),"D")`;
-  }, { FECHA: "d/m/yyyy", IMEI: "0" });
+  }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
 }
 
 // MUERTOS: FECHA, MODELO, IMEI, MOTIVO.
-async function anotarMuertos(libro: string, equipos: ItemCierre[]) {
+async function anotarMuertos(libro: string, equipos: ItemCierre[], lectura?: ReturnType<typeof leerTabla>) {
   const hoy = Math.floor(ahoraSerial());
   return agregarATabla(libro, HOJA_MUERTOS, equipos.length, (fila, col, _filaExcel, i) => {
     const item = equipos[i];
@@ -1144,20 +1185,21 @@ async function anotarMuertos(libro: string, equipos: ItemCierre[]) {
     fila[col("MODELO")] = item.modelo.toUpperCase();
     fila[col("IMEI")] = imeiCelda(item.imei);
     fila[col("MOTIVO")] = item.detalle;
-  }, { FECHA: "d/m/yyyy", IMEI: "0" });
+  }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
 }
 
 // ------------------------------------------------------------
 // REPARADOS
 // ------------------------------------------------------------
 async function cabeceraReparados(libro: string) {
-  const { ultimaFila, ultimaColumna } = await tamanoUsado(libro, HOJA_REPARADOS);
-  const cabecera = (await leerRango(libro, HOJA_REPARADOS, `A1:${letraColumna(ultimaColumna)}1`))[0].map(normalizarCabecera);
-  return { cabecera, ultimaFila, ultimaColumna };
+  return tamanoYCabecera(libro, HOJA_REPARADOS);
 }
 
-async function anotarReparaciones(libro: string, reparaciones: { item: ItemCierre; tecnico: string }[]) {
-  const { cabecera, ultimaFila, ultimaColumna } = await cabeceraReparados(libro);
+async function anotarReparaciones(
+  libro: string, reparaciones: { item: ItemCierre; tecnico: string }[],
+  lectura = cabeceraReparados(libro),
+) {
+  const { cabecera, ultimaFila, ultimaColumna } = await lectura;
   const col = (n: string) => indiceObligatorio(cabecera, n, HOJA_REPARADOS);
   const iFecha = col("FECHA DE REPARACION"), iModelo = col("MODELO"), iImei = col("IMEI");
   const iFalla = col("FALLA"), iCategoria = col("CATEGORIA"), iTecnico = col("TECNICO");
