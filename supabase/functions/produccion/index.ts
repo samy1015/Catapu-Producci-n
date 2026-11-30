@@ -29,7 +29,8 @@
 //   POST {accion:"registrarEntregas", modo:"abrir"|"cerrar", imeis, tecnico?, categoria?}
 //        -> "EQUI. POR TEC." (abrir/cerrar). Al cerrar, además: REPARADOS (si
 //           hubo reparación), PIEZA / MUERTOS (según el destino) y "2026"
-//           (chequeo/batería si es LOTE+ENCAJE; mensaje; mancha de cámara)
+//           (chequeo/batería si es LOTE+ENCAJE; batería si va a PIEZA o
+//           REPARACION; mensaje; mancha de cámara) y REPARACION (destino Reparación)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
 // ============================================================
 
@@ -58,6 +59,7 @@ const HOJA_ENTREGAS = "EQUI. POR TEC.";
 const HOJA_REPARADOS = "REPARADOS";
 const HOJA_PIEZA = "PIEZA";
 const HOJA_MUERTOS = "MUERTOS";
+const HOJA_REPARACION = "REPARACION"; // equipos que van a reparación (no confundir con REPARADOS)
 const MAX_RESULTADOS_IMEI = 20;
 
 // Perú no tiene horario de verano: siempre UTC-5.
@@ -700,6 +702,7 @@ type ItemCierre = {
   imei: string; mensaje: string; destino: string; mancha: string; reparacion: string;
   categoria: string; tecnicoReparacion: string; modelo: string;
   detalle: string; lote: string; // observación (Pieza) o motivo (Muertos); lote de 2026
+  falla: string; // por qué va a reparación (destino Reparación -> hoja REPARACION)
 };
 
 async function registrarEntregas(c: any) {
@@ -717,7 +720,7 @@ async function registrarEntregas(c: any) {
         imei: t(o?.imei), mensaje: t(o?.mensaje), destino: t(o?.destino), mancha: t(o?.mancha).toUpperCase(),
         reparacion: t(o?.reparacion),
         categoria: t(o?.categoria), tecnicoReparacion: t(o?.tecnicoReparacion), modelo: t(o?.modelo),
-        detalle: t(o?.detalle).toUpperCase(), lote: t(o?.lote),
+        detalle: t(o?.detalle).toUpperCase(), lote: t(o?.lote), falla: t(o?.falla).toUpperCase(),
       }))
       .filter((o: ItemCierre) => o.imei);
     if (!items.length) throw new Error("No hay ningún IMEI para procesar.");
@@ -784,6 +787,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   const destinos = items.map((i) => sinTildes(i.destino));
   const colsTaller = columnasTaller(
     destinos.includes("ENCAJE"), items.some((i) => i.mensaje), items.some((i) => i.mancha),
+    destinos.includes("PIEZA") || destinos.includes("REPARACION"),
   );
   const lecturaTaller = colsTaller.columnas.length
     ? adelantar(() => leerTallerPorImei(libro, colsTaller.columnas, colsTaller.leer))
@@ -791,6 +795,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   const lecturaReparados = items.some((i) => i.reparacion) ? adelantar(() => cabeceraReparados(libro)) : undefined;
   const lecturaPieza = destinos.includes("PIEZA") ? adelantar(() => leerTabla(libro, HOJA_PIEZA)) : undefined;
   const lecturaMuertos = destinos.includes("MUERTOS") ? adelantar(() => leerTabla(libro, HOJA_MUERTOS)) : undefined;
+  const lecturaReparacion = destinos.includes("REPARACION") ? adelantar(() => leerTabla(libro, HOJA_REPARACION)) : undefined;
 
   const { filaCabecera, cabecera, ultimaFila } = await cabeceraEntregas(libro);
   const col = (n: string) => indiceObligatorio(cabecera, n, HOJA_ENTREGAS);
@@ -811,6 +816,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   const reparaciones: { item: ItemCierre; tecnico: string }[] = [];
   const aPieza: { item: ItemCierre; tecnico: string }[] = [];
   const aMuertos: ItemCierre[] = [];
+  const aReparacion: { item: ItemCierre; tecnico: string }[] = [];
   const yaCerradas = new Set<number>();
   const usadas = [iEstado, iFechaC, iHoraC, iMensaje, iDestino].filter((i) => i !== -1);
   const colMin = Math.min(...usadas), colMax = Math.max(...usadas);
@@ -840,12 +846,15 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
 
     cerrados.push(item.imei);
     const esLoteEncaje = sinTildes(texto(colOrigen[r])) === "LOTE" && sinTildes(item.destino) === "ENCAJE";
-    if (esLoteEncaje || item.mensaje || item.mancha) {
+    // Pieza y Reparación: batería en "2026" con el técnico que tenía el equipo.
+    const conBateria = ["PIEZA", "REPARACION"].includes(sinTildes(item.destino));
+    if (esLoteEncaje || conBateria || item.mensaje || item.mancha) {
       paraTaller.push({
         imei: item.imei,
         tecnicoChequeo: esLoteEncaje ? texto(colTecnico[r]).toUpperCase() : "",
         mensaje: item.mensaje,
         mancha: item.mancha,
+        tecnicoBateria: conBateria ? texto(colTecnico[r]).toUpperCase() : "",
       });
     }
     // Si no se eligió quién reparó, se asume el técnico que tenía el equipo.
@@ -853,6 +862,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
     const destino = sinTildes(item.destino);
     if (destino === "PIEZA") aPieza.push({ item, tecnico: texto(colTecnico[r]).toUpperCase() });
     if (destino === "MUERTOS") aMuertos.push(item);
+    if (destino === "REPARACION") aReparacion.push({ item, tecnico: texto(colTecnico[r]).toUpperCase() });
   }
 
   // FECHA C./HORA C. reciben su formato (es el de toda la columna).
@@ -873,6 +883,9 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   };
   const piezas = aPieza.length ? await intentar(() => anotarPiezas(libro, aPieza, lecturaPieza)) : 0;
   const muertos = aMuertos.length ? await intentar(() => anotarMuertos(libro, aMuertos, lecturaMuertos)) : 0;
+  const enReparacion = aReparacion.length
+    ? await intentar(() => anotarEnReparacion(libro, aReparacion, lecturaReparacion))
+    : 0;
 
   // Lo de "2026" va al final y aparte: si falla, el cierre ya quedó
   // guardado y solo se avisa.
@@ -884,7 +897,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
       taller = { error: (err as Error).message };
     }
   }
-  return { ok: true, cerrados, noEncontrados, reparados: reparaciones.length, piezas, muertos, taller };
+  return { ok: true, cerrados, noEncontrados, reparados: reparaciones.length, piezas, muertos, enReparacion, taller };
 }
 
 function sinTildes(v: string) {
@@ -910,18 +923,21 @@ function porcentajeBateria(v: Celda): number | null {
 // - Si trae mensaje (cualquier origen/destino): va en MENSAJE,
 //   reemplazando lo que hubiera.
 // - Si se marcó mancha de cámara: "LEVE" en MANCHA DE CAMARA.
-type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string; mancha: string };
+// - Si va a PIEZA o REPARACION (tecnicoBateria no vacío): la misma regla de batería de
+//   arriba, con el técnico que tenía el equipo (no se anota chequeo).
+type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string; mancha: string; tecnicoBateria: string };
 const COLUMNAS_CHEQUEO_TALLER = ["% BATERIA", "FECHA CAMBIO BATERIA", "BATERIA", "FECHA DE CHEQUEO", "CHEQUEO"];
 
 // Columnas de "2026" que hacen falta para estos equipos (y cuáles leer).
-function columnasTaller(hayChequeos: boolean, hayMensajes: boolean, hayManchas: boolean) {
+function columnasTaller(hayChequeos: boolean, hayMensajes: boolean, hayManchas: boolean, hayBaterias: boolean) {
   return {
     columnas: [
       ...(hayChequeos ? COLUMNAS_CHEQUEO_TALLER : []),
+      ...(hayBaterias && !hayChequeos ? ["% BATERIA", "FECHA CAMBIO BATERIA", "BATERIA"] : []),
       ...(hayMensajes ? ["MENSAJE"] : []),
       ...(hayManchas ? ["MANCHA DE CAMARA"] : []),
     ],
-    leer: hayChequeos ? ["% BATERIA"] : [],
+    leer: hayChequeos || hayBaterias ? ["% BATERIA"] : [],
   };
 }
 
@@ -934,22 +950,39 @@ async function anotarEnTaller(
   const hayChequeos = equipos.some((e) => e.tecnicoChequeo);
   const hayMensajes = equipos.some((e) => e.mensaje);
   const hayManchas = equipos.some((e) => e.mancha);
-  const { columnas, leer } = columnasTaller(hayChequeos, hayMensajes, hayManchas);
+  const hayBaterias = equipos.some((e) => e.tecnicoBateria);
+  const { columnas, leer } = columnasTaller(hayChequeos, hayMensajes, hayManchas, hayBaterias);
   const { indice, valores: leidos, filaPorImei } = await (lectura ?? leerTallerPorImei(libro, columnas, leer));
 
   const usadas = columnas.filter((n) => n !== "% BATERIA").map((n) => indice[n]);
   const colMin = Math.min(...usadas), ancho = Math.max(...usadas) - colMin + 1;
   const poner = (fila: Celda[], columna: string, valor: Celda) => (fila[indice[columna] - colMin] = valor);
+  // Según "% BATERIA": 90% o más -> "PASA" (sin fecha); menos -> fecha de
+  // hoy + técnico; vacío -> no se toca (se avisa). true si se anotó.
+  const anotarBateria = (fila: Celda[], r: number, imei: string, tecnico: string) => {
+    const pct = porcentajeBateria(leidos["% BATERIA"][r]);
+    if (pct === null) {
+      sinPorcentaje.push(imei);
+      return false;
+    }
+    if (pct >= 90) poner(fila, "BATERIA", "PASA");
+    else {
+      poner(fila, "FECHA CAMBIO BATERIA", hoy);
+      poner(fila, "BATERIA", tecnico);
+    }
+    return true;
+  };
 
   const hoy = Math.floor(ahoraSerial());
   const cambios = new Map<number, Celda[]>();
   const anotados: string[] = [];
   const mensajes: string[] = [];
   const manchas: string[] = [];
+  const baterias: string[] = [];
   const noEstan: string[] = [];
   const sinPorcentaje: string[] = [];
 
-  for (const { imei, tecnicoChequeo, mensaje, mancha } of equipos) {
+  for (const { imei, tecnicoChequeo, mensaje, mancha, tecnicoBateria } of equipos) {
     const r = filaPorImei.get(imei);
     if (r === undefined) {
       noEstan.push(imei);
@@ -961,13 +994,7 @@ async function anotarEnTaller(
     if (tecnicoChequeo) {
       poner(fila, "FECHA DE CHEQUEO", hoy);
       poner(fila, "CHEQUEO", tecnicoChequeo);
-      const pct = porcentajeBateria(leidos["% BATERIA"][r]);
-      if (pct === null) sinPorcentaje.push(imei);
-      else if (pct >= 90) poner(fila, "BATERIA", "PASA");
-      else {
-        poner(fila, "FECHA CAMBIO BATERIA", hoy);
-        poner(fila, "BATERIA", tecnicoChequeo);
-      }
+      anotarBateria(fila, r, imei, tecnicoChequeo);
       anotados.push(imei);
     }
 
@@ -979,18 +1006,17 @@ async function anotarEnTaller(
       poner(fila, "MANCHA DE CAMARA", mancha);
       manchas.push(imei);
     }
+    if (tecnicoBateria && anotarBateria(fila, r, imei, tecnicoBateria)) baterias.push(imei);
     cambios.set(r + 2, fila);
   }
 
   if (cambios.size) {
     const formatos: Record<number, string> = {};
-    if (hayChequeos) {
-      formatos[indice["FECHA CAMBIO BATERIA"] - colMin] = "dd/mm/yyyy";
-      formatos[indice["FECHA DE CHEQUEO"] - colMin] = "dd/mm/yyyy";
-    }
+    if (hayChequeos || hayBaterias) formatos[indice["FECHA CAMBIO BATERIA"] - colMin] = "dd/mm/yyyy";
+    if (hayChequeos) formatos[indice["FECHA DE CHEQUEO"] - colMin] = "dd/mm/yyyy";
     await escribirFilasSueltas(libro, HOJA_TALLER, cambios, colMin, ancho, formatos);
   }
-  return { anotados, mensajes, manchas, noEstan, sinPorcentaje };
+  return { anotados, mensajes, manchas, baterias, noEstan, sinPorcentaje };
 }
 
 // Escribe filas que no están juntas (fila de Excel -> valores desde
@@ -1120,39 +1146,75 @@ async function leerTabla(libro: string, hoja: string) {
 
 async function agregarATabla(
   libro: string, hoja: string, cantidad: number,
-  armar: (fila: Celda[], col: (...nombres: string[]) => number, filaExcel: number, i: number, datos: Celda[][]) => void,
+  armar: (fila: Celda[], col: (...nombres: string[]) => number, filaExcel: number, i: number) => void,
   formatos: Record<string, string>,
   lectura = leerTabla(libro, hoja),
 ) {
   const { base, rango } = await lectura;
   const m = String(rango.address).match(/!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/);
   if (!m) throw new Error(`No se entiende el rango de la tabla de "${hoja}".`);
-  const colInicio = numeroColumna(m[1]), filaFin = Number(m[4]);
+  const colInicio = numeroColumna(m[1]), filaCabecera = Number(m[2]), filaFin = Number(m[4]);
   const [cabeceraCruda, ...datos] = rango.values as Celda[][];
   const cabecera = cabeceraCruda.map((v) => normalizarCabecera(v).replace(/\s+/g, " "));
+  const buscar = (...nombres: string[]) => cabecera.findIndex((n) => nombres.includes(n));
   const col = (...nombres: string[]) => {
-    const i = cabecera.findIndex((n) => nombres.includes(n));
+    const i = buscar(...nombres);
     if (i === -1) throw new Error(`Falta la columna "${nombres[0]}" en la pestaña "${hoja}".`);
     return i;
   };
 
-  const filas: Celda[][] = [];
-  for (let i = 0; i < cantidad; i++) {
-    const fila: Celda[] = new Array(cabecera.length).fill("");
-    armar(fila, col, filaFin + 1 + i, i, datos);
-    filas.push(fila);
+  // Filas vacías al final de la tabla (algunas hojas, como REPARACION,
+  // tienen filas preparadas con N° pero sin datos): se llenan esas antes
+  // de agregar filas nuevas. "Vacía" = sin FECHA ni IMEI.
+  const iFecha = col("FECHA"), iImei = col("IMEI");
+  let ultimaConDatos = datos.length - 1;
+  while (ultimaConDatos >= 0 && texto(datos[ultimaConDatos][iFecha]) === "" && texto(datos[ultimaConDatos][iImei]) === "") {
+    ultimaConDatos--;
   }
-  await graph(`${base}/rows/add`, { method: "POST", body: { index: null, values: filas } });
+  const libres = datos.length - 1 - ultimaConDatos;
+  const enLibres = Math.min(libres, cantidad);
+  const filaPrimeraLibre = filaCabecera + 1 + ultimaConDatos + 1; // fila de Excel
 
-  // Formato de fecha/IMEI en las filas nuevas (por si la tabla no lo
-  // hereda), en un solo PATCH: null = no tocar esa columna.
+  // N° (si la tabla lo tiene): en filas preparadas se deja el que ya
+  // tienen; en filas nuevas, el siguiente al mayor de la tabla.
+  const iNumero = buscar("N°", "Nº", "NO", "N");
+  let numero = iNumero === -1 ? 0 : Math.max(0, ...datos.map((d) => Number(d[iNumero]) || 0));
+
+  const reusadas: Celda[][] = [];
+  const nuevas: Celda[][] = [];
+  for (let i = 0; i < cantidad; i++) {
+    const enLibre = i < enLibres;
+    const filaExcel = enLibre ? filaPrimeraLibre + i : filaFin + 1 + (i - enLibres);
+    // En filas preparadas, null = no tocar (así no se borra lo que ya
+    // tengan, como una fórmula); rows/add no acepta null, ahí va "".
+    const fila: Celda[] = new Array(cabecera.length).fill(enLibre ? null : "");
+    if (iNumero !== -1) {
+      const actual = enLibre ? datos[ultimaConDatos + 1 + i][iNumero] : "";
+      fila[iNumero] = texto(actual) !== "" ? null : ++numero;
+    }
+    armar(fila, col, filaExcel, i);
+    (enLibre ? reusadas : nuevas).push(fila);
+  }
+
+  // Formato de fecha/IMEI (null = no tocar esa columna).
   const formatoFila: (string | null)[] = new Array(cabecera.length).fill(null);
   for (const [nombre, formato] of Object.entries(formatos)) formatoFila[col(nombre)] = formato;
   const desde = letraColumna(colInicio), hasta = letraColumna(colInicio + cabecera.length - 1);
-  await graph(rangoUrl(libro, hoja, `${desde}${filaFin + 1}:${hasta}${filaFin + cantidad}`), {
-    method: "PATCH",
-    body: { numberFormat: filas.map(() => formatoFila) },
-  });
+
+  if (reusadas.length) {
+    await graph(rangoUrl(libro, hoja, `${desde}${filaPrimeraLibre}:${hasta}${filaPrimeraLibre + reusadas.length - 1}`), {
+      method: "PATCH",
+      body: { numberFormat: reusadas.map(() => formatoFila), values: reusadas },
+    });
+  }
+  if (nuevas.length) {
+    // rows/add no acepta null: el N° que se deja tal cual no aplica aquí (son filas nuevas).
+    await graph(`${base}/rows/add`, { method: "POST", body: { index: null, values: nuevas } });
+    await graph(rangoUrl(libro, hoja, `${desde}${filaFin + 1}:${hasta}${filaFin + nuevas.length}`), {
+      method: "PATCH",
+      body: { numberFormat: nuevas.map(() => formatoFila) },
+    });
+  }
   return cantidad;
 }
 
@@ -1160,12 +1222,9 @@ async function agregarATabla(
 // "DIAS EN PIEZAS" (la misma fórmula que el resto de filas).
 async function anotarPiezas(libro: string, equipos: { item: ItemCierre; tecnico: string }[], lectura?: ReturnType<typeof leerTabla>) {
   const hoy = Math.floor(ahoraSerial());
-  return agregarATabla(libro, HOJA_PIEZA, equipos.length, (fila, col, filaExcel, i, datos) => {
-    const iNumero = col("N°", "Nº", "NO", "N");
-    const ultimo = Math.max(0, ...datos.map((d) => Number(d[iNumero]) || 0));
+  return agregarATabla(libro, HOJA_PIEZA, equipos.length, (fila, col, filaExcel, i) => {
     const iFecha = col("FECHA");
     const { item, tecnico } = equipos[i];
-    fila[iNumero] = ultimo + i + 1;
     fila[iFecha] = hoy;
     fila[col("IMEI")] = imeiCelda(item.imei);
     fila[col("MODELO")] = item.modelo.toUpperCase();
@@ -1185,6 +1244,24 @@ async function anotarMuertos(libro: string, equipos: ItemCierre[], lectura?: Ret
     fila[col("MODELO")] = item.modelo.toUpperCase();
     fila[col("IMEI")] = imeiCelda(item.imei);
     fila[col("MOTIVO")] = item.detalle;
+  }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
+}
+
+// REPARACION (equipos enviados a reparación): N° (ya viene en las filas
+// preparadas), FECHA, MODELO, IMEI, FALLA (lo escrito al cerrar),
+// RESPONSABLE (técnico que tenía el equipo). La columna DIAS no se toca.
+async function anotarEnReparacion(
+  libro: string, equipos: { item: ItemCierre; tecnico: string }[], lectura?: ReturnType<typeof leerTabla>,
+) {
+  const hoy = Math.floor(ahoraSerial());
+  return agregarATabla(libro, HOJA_REPARACION, equipos.length, (fila, col, _filaExcel, i) => {
+    const iFecha = col("FECHA");
+    const { item, tecnico } = equipos[i];
+    fila[iFecha] = hoy;
+    fila[col("MODELO")] = item.modelo.toUpperCase();
+    fila[col("IMEI")] = imeiCelda(item.imei);
+    fila[col("FALLA")] = item.falla;
+    fila[col("RESPONSABLE")] = tecnico;
   }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
 }
 

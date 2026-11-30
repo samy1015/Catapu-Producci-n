@@ -1068,6 +1068,9 @@ const ESCANEO_CATEGORIAS_REPARACION = ["Lote", "Reparación"];
 // Con destino Pieza o Muertos, el campo de texto ya no es "Reparación":
 // es la observación (pieza que falta) o el motivo, y va a esas hojas.
 const ESCANEO_DETALLE_POR_DESTINO = { Pieza: "Observación (pieza)", Muertos: "Motivo" };
+const ESCANEO_SIN_MENSAJE_NI_MANCHA = ["Muertos"];
+// Con destino Reparación se pide además la FALLA (va a la hoja REPARACION).
+const ESCANEO_DESTINO_REPARACION = "Reparación";
 
 // Misma lista que el selector "Técnico" del modo Abrir (index.html).
 function tecnicosEscaneo() {
@@ -1092,11 +1095,13 @@ function opcionesSelect(placeholder, valores, elegido) {
 function renderizarListaEscaneo() {
   el.escaneoLista.hidden = escaneoImeis.length === 0;
   el.escaneoLista.innerHTML = escaneoImeis
-    .map(({ imei, mensaje, destino, mancha, reparacion, detalle, categoria, tecnicoReparacion }, indice) => {
+    .map(({ imei, mensaje, destino, mancha, reparacion, detalle, falla, categoria, tecnicoReparacion }, indice) => {
+      // Muertos no lleva mensaje ni mancha (el equipo ya no vuelve a la venta).
+      const conMensajeYMancha = !ESCANEO_SIN_MENSAJE_NI_MANCHA.includes(destino);
       const camposCierre =
         escaneoModo === "cerrar"
           ? `
-        <div class="tk-mensaje-dropdown">
+        ${conMensajeYMancha ? `<div class="tk-mensaje-dropdown">
           <button type="button" class="tk-mensaje-dropdown-boton" data-indice="${indice}"
                   aria-haspopup="true" aria-expanded="false">${escaparHtml(etiquetaMensaje(mensaje))}</button>
           <div class="tk-mensaje-dropdown-panel" role="group" aria-label="Mensaje de ${escaparHtml(imei)}" hidden>
@@ -1109,13 +1114,18 @@ function renderizarListaEscaneo() {
               )
               .join("")}
           </div>
-        </div>
+        </div>` : ""}
         <select class="tk-escaneo-campo" data-indice="${indice}" data-campo="destino" aria-label="Destino de ${escaparHtml(imei)}">
           ${opcionesSelect("Destino…", ESCANEO_DESTINOS, destino)}
         </select>
-        <label class="tk-escaneo-campo tk-escaneo-mancha" title="Mancha de cámara (hoja 2026)">
+        ${conMensajeYMancha ? `<label class="tk-escaneo-campo tk-escaneo-mancha" title="Mancha de cámara (hoja 2026)">
           <input type="checkbox" data-indice="${indice}" ${mancha ? "checked" : ""} /> Mancha leve
-        </label>
+        </label>` : ""}
+        ${destino === ESCANEO_DESTINO_REPARACION
+          ? `<input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="falla"
+               placeholder="Falla (por qué va a reparación)" value="${escaparHtml(falla)}"
+               aria-label="Falla de ${escaparHtml(imei)}" />`
+          : ""}
         ${
           ESCANEO_DETALLE_POR_DESTINO[destino]
             ? `<input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="detalle"
@@ -1170,7 +1180,7 @@ function agregarImeiEscaneo(valorCrudo) {
 }
 
 function nuevoItemEscaneo(imei) {
-  return { imei, mensaje: [], destino: "Encaje", mancha: false, reparacion: "", detalle: "", categoria: "", tecnicoReparacion: "" };
+  return { imei, mensaje: [], destino: "Encaje", mancha: false, reparacion: "", detalle: "", falla: "", categoria: "", tecnicoReparacion: "" };
 }
 
 // Lista pegada (una por línea, o separada por espacios/comas/punto y coma).
@@ -1279,20 +1289,29 @@ async function aceptarEscaneo() {
       el.escaneoStatus.classList.add("is-error");
       return;
     }
+    const sinFalla = escaneoImeis.filter((item) => item.destino === ESCANEO_DESTINO_REPARACION && !item.falla.trim());
+    if (sinFalla.length) {
+      el.escaneoStatus.textContent = "Falta la falla (por qué va a reparación) de: " + sinFalla.map((item) => item.imei).join(", ") + ".";
+      el.escaneoStatus.classList.add("is-error");
+      return;
+    }
     const sinCategoria = escaneoImeis.filter((item) => !conDetalle(item) && item.reparacion.trim() && !item.categoria);
     if (sinCategoria.length) {
       el.escaneoStatus.textContent = `Elige la categoría de la reparación de: ${sinCategoria.map((item) => item.imei).join(", ")}.`;
       el.escaneoStatus.classList.add("is-error");
       return;
     }
+    // Si se marcó mensaje/mancha y después se cambió a Muertos, no se envían.
+    const conMensajeYMancha = (item) => !ESCANEO_SIN_MENSAJE_NI_MANCHA.includes(item.destino);
     const items = escaneoImeis.map((item) => ({
       imei: item.imei,
-      mensaje: item.mensaje.slice().sort((a, b) => a - b).join(" - "),
+      mensaje: conMensajeYMancha(item) ? item.mensaje.slice().sort((a, b) => a - b).join(" - ") : "",
       destino: item.destino,
-      mancha: item.mancha ? "LEVE" : "",
+      mancha: conMensajeYMancha(item) && item.mancha ? "LEVE" : "",
       // Pieza/Muertos no registran reparación: su texto va como observación/motivo.
       reparacion: conDetalle(item) ? "" : item.reparacion.trim(),
       detalle: conDetalle(item) ? item.detalle.trim().toUpperCase() : "",
+      falla: item.destino === ESCANEO_DESTINO_REPARACION ? item.falla.trim().toUpperCase() : "",
       lote: (mapaImeiTaller.get(item.imei) || {}).lote || "",
       categoria: item.categoria,
       tecnicoReparacion: item.tecnicoReparacion.toUpperCase(),
@@ -1326,14 +1345,15 @@ async function aceptarEscaneo() {
         if (t.anotados.length) taller += ` ${t.anotados.length} chequeo(s) anotado(s) en 2026.`;
         if (t.mensajes?.length) taller += ` ${t.mensajes.length} mensaje(s) agregado(s) en 2026.`;
         if (t.manchas?.length) taller += ` ${t.manchas.length} mancha(s) de cámara anotada(s) en 2026.`;
+        if (t.baterias?.length) taller += ` ${t.baterias.length} batería(s) (pieza/reparación) anotada(s) en 2026.`;
         if (t.noEstan.length) taller += ` No están en la hoja 2026: ${t.noEstan.join(", ")}.`;
         if (t.sinPorcentaje.length) taller += ` Sin "% BATERIA" (batería no anotada): ${t.sinPorcentaje.join(", ")}.`;
         problemaTaller = t.noEstan.length > 0 || t.sinPorcentaje.length > 0;
       }
-      // Hojas PIEZA y MUERTOS: número de filas agregadas, o el error.
+      // Hojas PIEZA, MUERTOS y REPARACION: número de filas agregadas, o el error.
       let otras = "";
       let problemaOtras = false;
-      for (const [clave, hoja] of [["piezas", "PIEZA"], ["muertos", "MUERTOS"]]) {
+      for (const [clave, hoja] of [["piezas", "PIEZA"], ["muertos", "MUERTOS"], ["enReparacion", "REPARACION"]]) {
         const r = datos[clave];
         if (typeof r === "number" && r) otras += ` ${r} agregado(s) en ${hoja}.`;
         else if (r?.error) {
