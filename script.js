@@ -1345,7 +1345,7 @@ async function aceptarEscaneo() {
         if (t.anotados.length) taller += ` ${t.anotados.length} chequeo(s) anotado(s) en 2026.`;
         if (t.mensajes?.length) taller += ` ${t.mensajes.length} mensaje(s) agregado(s) en 2026.`;
         if (t.manchas?.length) taller += ` ${t.manchas.length} mancha(s) de cámara anotada(s) en 2026.`;
-        if (t.baterias?.length) taller += ` ${t.baterias.length} batería(s) (pieza/reparación) anotada(s) en 2026.`;
+        if (t.baterias?.length) taller += ` ${t.baterias.length} batería(s) de lote anotada(s) en 2026.`;
         if (t.noEstan.length) taller += ` No están en la hoja 2026: ${t.noEstan.join(", ")}.`;
         if (t.sinPorcentaje.length) taller += ` Sin "% BATERIA" (batería no anotada): ${t.sinPorcentaje.join(", ")}.`;
         problemaTaller = t.noEstan.length > 0 || t.sinPorcentaje.length > 0;

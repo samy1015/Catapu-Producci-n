@@ -29,8 +29,8 @@
 //   POST {accion:"registrarEntregas", modo:"abrir"|"cerrar", imeis, tecnico?, categoria?}
 //        -> "EQUI. POR TEC." (abrir/cerrar). Al cerrar, además: REPARADOS (si
 //           hubo reparación), PIEZA / MUERTOS (según el destino) y "2026"
-//           (chequeo/batería si es LOTE+ENCAJE; batería si va a PIEZA o
-//           REPARACION; mensaje; mancha de cámara) y REPARACION (destino Reparación)
+//           (chequeo/batería si es LOTE+ENCAJE; solo batería si es LOTE con
+//           otro destino; mensaje; mancha de cámara) y REPARACION (destino Reparación)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
 // ============================================================
 
@@ -787,7 +787,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   const destinos = items.map((i) => sinTildes(i.destino));
   const colsTaller = columnasTaller(
     destinos.includes("ENCAJE"), items.some((i) => i.mensaje), items.some((i) => i.mancha),
-    destinos.includes("PIEZA") || destinos.includes("REPARACION"),
+    true, // la batería depende del ORIGEN (LOTE), que se sabe recién al leer EQUI: se lee siempre
   );
   const lecturaTaller = colsTaller.columnas.length
     ? adelantar(() => leerTallerPorImei(libro, colsTaller.columnas, colsTaller.leer))
@@ -845,9 +845,11 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
     cambios.set(filaCabecera + 1 + r, valores);
 
     cerrados.push(item.imei);
-    const esLoteEncaje = sinTildes(texto(colOrigen[r])) === "LOTE" && sinTildes(item.destino) === "ENCAJE";
-    // Pieza y Reparación: batería en "2026" con el técnico que tenía el equipo.
-    const conBateria = ["PIEZA", "REPARACION"].includes(sinTildes(item.destino));
+    const esLote = sinTildes(texto(colOrigen[r])) === "LOTE";
+    const esLoteEncaje = esLote && sinTildes(item.destino) === "ENCAJE";
+    // Batería en "2026" solo si el origen es LOTE, con cualquier destino
+    // (con ENCAJE ya la anota el chequeo), con el técnico que tenía el equipo.
+    const conBateria = esLote && !esLoteEncaje;
     if (esLoteEncaje || conBateria || item.mensaje || item.mancha) {
       paraTaller.push({
         imei: item.imei,
@@ -923,7 +925,7 @@ function porcentajeBateria(v: Celda): number | null {
 // - Si trae mensaje (cualquier origen/destino): va en MENSAJE,
 //   reemplazando lo que hubiera.
 // - Si se marcó mancha de cámara: "LEVE" en MANCHA DE CAMARA.
-// - Si va a PIEZA o REPARACION (tecnicoBateria no vacío): la misma regla de batería de
+// - Si es de LOTE con otro destino (tecnicoBateria no vacío): la misma regla de batería de
 //   arriba, con el técnico que tenía el equipo (no se anota chequeo).
 type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string; mancha: string; tecnicoBateria: string };
 const COLUMNAS_CHEQUEO_TALLER = ["% BATERIA", "FECHA CAMBIO BATERIA", "BATERIA", "FECHA DE CHEQUEO", "CHEQUEO"];
