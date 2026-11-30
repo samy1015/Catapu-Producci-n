@@ -49,8 +49,27 @@ async function cargarClaveAppsScript() {
   }
 }
 
+// Garantías y Tickets son solo para la cuenta administradora. Al resto
+// se le quitan las pestañas (enlace + vista + cargador) antes de que
+// arranque la app, así ni se piden esos datos. La protección real de
+// Tickets está en Supabase (supabase/permisos.sql): sus tablas y fotos
+// solo responden a esta cuenta.
+const CORREO_ADMIN = "s.bazalarez@catapu.com";
+const VISTAS_SOLO_ADMIN = ["garantias", "tickets"];
+
+async function aplicarPermisos() {
+  const { data } = await supabaseCliente.auth.getUser();
+  const correo = String(data.user?.email || "").trim().toLowerCase();
+  if (correo === CORREO_ADMIN) return;
+  VISTAS_SOLO_ADMIN.forEach((vista) => {
+    document.querySelector(`.nav-link[data-vista="${vista}"]`)?.remove();
+    document.getElementById(`vista-${vista}`)?.remove();
+    delete cargadoresDeVista[vista];
+  });
+}
+
 async function mostrarApp() {
-  await cargarClaveAppsScript();
+  await Promise.all([cargarClaveAppsScript(), aplicarPermisos()]);
   elLogin.pantalla.hidden = true;
   elLogin.appShell.hidden = false;
   if (!appIniciada) {

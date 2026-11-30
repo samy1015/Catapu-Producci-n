@@ -59,6 +59,8 @@ const el = {
 
   statEncajados: document.getElementById("stat-encajados"),
   statBaterias: document.getElementById("stat-baterias"),
+  statPulidos: document.getElementById("stat-pulidos"),
+  rankingPulido: document.getElementById("ranking-pulido"),
   statChequeosRanking: document.getElementById("stat-chequeos-ranking"),
   barrasChequeo: document.getElementById("barras-chequeo"),
   resumenDetalleFiltros: document.getElementById("resumen-detalle-filtros"),
@@ -407,6 +409,7 @@ function normalizarRegistro(fila) {
     capacidad: fila["CAPACIDAD"] || "",
     color: normalizarNombre(fila["COLOR"]) || "SIN COLOR",
     grado: (fila["GRADO"] || "").trim(),
+    pulidor: normalizarNombre(fila["PULIDOR"]),
     tecnicoBateria: normalizarNombre(fila["BATERIA"]),
     tecnicoChequeo: normalizarNombre(fila["CHEQUEO"]),
     lote: (fila["LOTE"] || "Sin lote").trim() || "Sin lote",
@@ -637,7 +640,7 @@ function aplicarFiltrosYRenderizar() {
 
   if (desde && hasta && desde > hasta) {
     el.avisoRango.hidden = false;
-    renderizarResumen([], []);
+    renderizarResumen([], [], []);
     return;
   }
   el.avisoRango.hidden = true;
@@ -649,7 +652,10 @@ function aplicarFiltrosYRenderizar() {
   const registrosChequeo = base.filter(
     (r) => r.tecnicoChequeo && fechaDentroDeRango(r.fechaChequeo, desde, hasta)
   );
-  renderizarResumen(registrosBateria, encajadosEnRango(registrosChequeo, desde, hasta));
+  const registrosPulido = base.filter(
+    (r) => r.pulidor && fechaDentroDeRango(r.fechaPulido, desde, hasta)
+  );
+  renderizarResumen(registrosBateria, encajadosEnRango(registrosChequeo, desde, hasta), registrosPulido);
 }
 
 // "Equipos encajados" junta dos fuentes, cortadas en una fecha para no
@@ -701,7 +707,8 @@ let ultimosEncajados = [];
 // "Equipos chequeados" sale de la misma lista que "Equipos encajados"
 // (ver encajadosEnRango): hasta el 24/11/2026 de las pestañas de años,
 // desde el 25/11/2026 de los cierres con destino ENCAJE de "EQUI. POR TEC.".
-function renderizarResumen(registrosBateria, encajados) {
+// "Equipos pulidos": pestañas de años, columnas PULIDOR + FECHA DE PULIDO.
+function renderizarResumen(registrosBateria, encajados, registrosPulido) {
   const porTecnicoChequeo = contarPorCampo(encajados, "tecnico");
   ultimosEncajados = encajados;
   // Si al cambiar fechas/lote el técnico elegido ya no tiene equipos, se vuelve a la lista general.
@@ -712,9 +719,11 @@ function renderizarResumen(registrosBateria, encajados) {
   el.statEncajados.textContent = encajados.length;
   el.statChequeosRanking.textContent = encajados.length;
   el.statBaterias.textContent = registrosBateria.length;
+  el.statPulidos.textContent = registrosPulido.length;
 
   renderizarBarrasVerticales(el.barrasChequeo, porTecnicoChequeo, encajados.length);
   renderizarRanking(el.rankingBateria, contarPorCampo(registrosBateria, "tecnicoBateria"));
+  renderizarRanking(el.rankingPulido, contarPorCampo(registrosPulido, "pulidor"));
   renderizarRanking(el.rankingChequeo, porTecnicoChequeo, { seleccionable: true, seleccionado: tecnicoChequeoSeleccionado });
   renderizarModelosEncajados();
 }

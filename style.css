@@ -573,7 +573,8 @@ main {
   grid-template-columns: 1fr 1fr 0.95fr;
   grid-template-areas:
     "barras  barras   encajados"
-    "bateria chequeo  modelos";
+    "bateria chequeo  modelos"
+    "pulido  pulido   modelos";
   gap: 20px;
   margin-bottom: 20px;
 }
@@ -588,6 +589,7 @@ main {
 .resumen-encajados       { grid-area: encajados; }
 .resumen-ranking-bateria { grid-area: bateria; }
 .resumen-ranking-chequeo { grid-area: chequeo; }
+.resumen-ranking-pulido  { grid-area: pulido; }
 .resumen-modelos         { grid-area: modelos; display: flex; flex-direction: column; }
 
 /* --- Barras verticales (chequeados por técnico) --- */
@@ -991,6 +993,7 @@ main {
       "encajados encajados"
       "barras    barras"
       "bateria   chequeo"
+      "pulido    pulido"
       "modelos   modelos";
   }
   .hero-strip {
@@ -1013,7 +1016,7 @@ main {
 
   .resumen-grid {
     grid-template-columns: 1fr;
-    grid-template-areas: "encajados" "barras" "bateria" "chequeo" "modelos";
+    grid-template-areas: "encajados" "barras" "bateria" "chequeo" "pulido" "modelos";
   }
   .resumen-grid > .panel {
     padding: 16px 16px;
