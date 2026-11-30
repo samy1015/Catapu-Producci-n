@@ -1068,7 +1068,8 @@ const ESCANEO_CATEGORIAS_REPARACION = ["Lote", "Reparación"];
 // Con destino Pieza o Muertos, el campo de texto ya no es "Reparación":
 // es la observación (pieza que falta) o el motivo, y va a esas hojas.
 const ESCANEO_DETALLE_POR_DESTINO = { Pieza: "Observación (pieza)", Muertos: "Motivo" };
-const ESCANEO_SIN_MENSAJE_NI_MANCHA = ["Muertos"];
+// Mensaje y mancha leve solo se marcan (y se guardan) con destino Encaje.
+const ESCANEO_CON_MENSAJE_Y_MANCHA = ["Encaje"];
 // Con destino Reparación se pide además la FALLA (va a la hoja REPARACION).
 const ESCANEO_DESTINO_REPARACION = "Reparación";
 
@@ -1096,8 +1097,7 @@ function renderizarListaEscaneo() {
   el.escaneoLista.hidden = escaneoImeis.length === 0;
   el.escaneoLista.innerHTML = escaneoImeis
     .map(({ imei, mensaje, destino, mancha, reparacion, detalle, falla, categoria, tecnicoReparacion }, indice) => {
-      // Muertos no lleva mensaje ni mancha (el equipo ya no vuelve a la venta).
-      const conMensajeYMancha = !ESCANEO_SIN_MENSAJE_NI_MANCHA.includes(destino);
+      const conMensajeYMancha = ESCANEO_CON_MENSAJE_Y_MANCHA.includes(destino);
       const camposCierre =
         escaneoModo === "cerrar"
           ? `
@@ -1301,8 +1301,8 @@ async function aceptarEscaneo() {
       el.escaneoStatus.classList.add("is-error");
       return;
     }
-    // Si se marcó mensaje/mancha y después se cambió a Muertos, no se envían.
-    const conMensajeYMancha = (item) => !ESCANEO_SIN_MENSAJE_NI_MANCHA.includes(item.destino);
+    // Si se marcó mensaje/mancha y después se cambió a otro destino, no se envían.
+    const conMensajeYMancha = (item) => ESCANEO_CON_MENSAJE_Y_MANCHA.includes(item.destino);
     const items = escaneoImeis.map((item) => ({
       imei: item.imei,
       mensaje: conMensajeYMancha(item) ? item.mensaje.slice().sort((a, b) => a - b).join(" - ") : "",

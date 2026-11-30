@@ -724,6 +724,10 @@ async function registrarEntregas(c: any) {
       }))
       .filter((o: ItemCierre) => o.imei);
     if (!items.length) throw new Error("No hay ningún IMEI para procesar.");
+    // Mensaje y mancha de cámara solo valen con destino ENCAJE (cualquier origen).
+    for (const o of items) {
+      if (sinTildes(o.destino) !== "ENCAJE") o.mensaje = o.mancha = "";
+    }
     return conSesion((libro) => cerrarEquipos(libro, items));
   }
   throw new Error(`Modo desconocido: "${c.modo}".`);
@@ -922,9 +926,9 @@ function porcentajeBateria(v: Celda): number | null {
 //       89% o menos -> FECHA CAMBIO BATERIA = hoy, BATERIA = técnico.
 //       90% o más   -> BATERIA = "PASA" (sin fecha).
 //       vacío       -> no se toca la batería (se avisa).
-// - Si trae mensaje (cualquier origen/destino): va en MENSAJE,
+// - Si trae mensaje (solo con destino ENCAJE, cualquier origen): va en MENSAJE,
 //   reemplazando lo que hubiera.
-// - Si se marcó mancha de cámara: "LEVE" en MANCHA DE CAMARA.
+// - Si se marcó mancha de cámara (solo ENCAJE): "LEVE" en MANCHA DE CAMARA.
 // - Si es de LOTE con otro destino (tecnicoBateria no vacío): la misma regla de batería de
 //   arriba, con el técnico que tenía el equipo (no se anota chequeo).
 type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string; mancha: string; tecnicoBateria: string };
