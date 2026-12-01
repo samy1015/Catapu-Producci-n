@@ -33,9 +33,10 @@
 //           otro destino salvo MUERTOS; mensaje; mancha de cámara). MUERTOS
 //           solo escribe su hoja. y REPARACION (destino Reparación)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
-//   ?accion=hojaEquipos&hoja=DEVOLUCIONES|MUERTOS|PIEZA|REPARACION[&etag=X]
-//        -> la tabla de esa pestaña (texto tal como se ve). Si el archivo no
-//           cambió desde `etag`, solo {sinCambios:true} (para el "en vivo").
+//   ?accion=hojasEquipos[&etag=X]
+//        -> las tablas de DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (texto tal
+//           como se ve), leídas en paralelo. Si el archivo no cambió desde
+//           `etag`, solo {sinCambios:true} (para el "en vivo").
 //   POST {accion:"registrarDevoluciones", items:[{imei, modelo, observacion}]}
 //        -> pestaña "DEVOLUCIONES"
 // ============================================================
@@ -117,7 +118,7 @@ entorno.serve(async (req: Request) => {
     if (accion === "diagnostico") resultado = await diagnostico();
     else if (accion === "registrarEntregas") resultado = await registrarEntregas(cuerpo);
     else if (accion === "registrarPulidos") resultado = await registrarPulidos(cuerpo);
-    else if (accion === "hojaEquipos") resultado = await hojaEquipos(String(p.hoja || ""), String(p.etag || ""));
+    else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""));
     else if (accion === "registrarDevoluciones") resultado = await registrarDevoluciones(cuerpo);
     else if (accion === "reparaciones") resultado = await reparaciones(fechaValida(p.desde), fechaValida(p.hasta));
     else if (p.imei) resultado = await buscarPorImei(p.imei);
@@ -1359,14 +1360,25 @@ async function reparaciones(desde: string, hasta: string) {
 // (~1 s, no abre el Excel). Si es la misma que ya tiene el dashboard, no
 // se lee nada más. Si cambió, se lee la tabla entera en UNA llamada, como
 // texto ya formateado (fechas "1/12/2026", IMEI completo).
-async function hojaEquipos(hoja: string, etagCliente: string) {
-  const nombre = HOJAS_EQUIPOS.find((h) => h === hoja.toUpperCase());
-  if (!nombre) throw new Error(`Pestaña no permitida: "${hoja}".`);
+async function hojasEquipos(etagCliente: string) {
   const libro = await rutaLibro();
   const item = await graph(`${libro.replace(/\/workbook$/, "")}?$select=eTag`);
   const etag = String(item.eTag || "");
   if (etag && etag === etagCliente) return { sinCambios: true, etag };
 
+  // Las 4 a la vez; si una falla, las otras igual llegan (con su error aparte).
+  const hojas: Record<string, { columnas: string[]; filas: string[][] } | { error: string }> = {};
+  await Promise.all(HOJAS_EQUIPOS.map(async (nombre) => {
+    try {
+      hojas[nombre] = await leerTablaComoTexto(libro, nombre);
+    } catch (err) {
+      hojas[nombre] = { error: String((err as Error)?.message || err) };
+    }
+  }));
+  return { etag, hojas, generado: new Date().toISOString() };
+}
+
+async function leerTablaComoTexto(libro: string, nombre: string) {
   const r = await graph(`${rutaHoja(libro, nombre)}/tables/itemAt(index=0)/range?$select=text`);
   const [cabecera = [], ...resto] = (r.text || []) as string[][];
   const columnas = cabecera.map((c) => String(c ?? "").trim());
@@ -1375,7 +1387,7 @@ async function hojaEquipos(hoja: string, etagCliente: string) {
     // Fuera las filas vacías (DEVOLUCIONES tiene cientos preparadas) y
     // las que repiten la cabecera.
     .filter((f) => f.some((c) => c !== "") && !f.every((c, i) => c === columnas[i]));
-  return { etag, hoja: nombre, columnas, filas, generado: new Date().toISOString() };
+  return { columnas, filas };
 }
 
 // DEVOLUCIONES (tabla "DevolucionesTienda"): FECHA (hoy), MODELO, IMEI y

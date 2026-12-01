@@ -33,8 +33,10 @@
   };
 
   let hojaActiva = HOJA_DEVOLUCIONES;
-  const cache = {}; // hoja -> {etag, columnas, filas, recibido}
-  const enCurso = new Set(); // hojas que se están pidiendo ahora mismo
+  // Las 4 hojas llegan juntas en cada carga: cambiar de pestaña es instantáneo.
+  const cache = { etag: "", hojas: {}, recibido: null }; // hojas: nombre -> {columnas, filas} | {error}
+  let enCurso = false;
+  let forzarAlTerminar = false; // un "forzar" pedido mientras había otra carga
 
   const vistaVisible = () => ui.vista && !ui.vista.hidden && !document.hidden;
 
@@ -48,41 +50,47 @@
   }
 
   // ----------------------------------------------------------
-  // Carga (con eTag: si el Excel no cambió, no se baja nada)
+  // Carga de las 4 hojas (con eTag: si el Excel no cambió, no se baja nada)
   // ----------------------------------------------------------
-  async function cargarHoja(hoja = hojaActiva, { forzar = false } = {}) {
-    if (enCurso.has(hoja)) return;
-    enCurso.add(hoja);
-    if (hoja === hojaActiva) ui.refrescar.classList.add("is-loading");
-    if (hoja === hojaActiva && !cache[hoja]) ui.enVivo.textContent = "Cargando…";
+  async function cargarHojas({ forzar = false } = {}) {
+    if (enCurso) {
+      if (forzar) forzarAlTerminar = true;
+      return;
+    }
+    enCurso = true;
+    ui.refrescar.classList.add("is-loading");
     try {
-      const etag = forzar ? "" : cache[hoja]?.etag || "";
-      const datos = await llamarExcel({ accion: "hojaEquipos", hoja, etag });
-      if (datos.sinCambios && cache[hoja]) {
-        cache[hoja].recibido = new Date();
-      } else {
-        cache[hoja] = { etag: datos.etag, columnas: datos.columnas || [], filas: datos.filas || [], recibido: new Date() };
-        if (hoja === hojaActiva) renderizarTabla();
+      const datos = await llamarExcel({ accion: "hojasEquipos", etag: forzar ? "" : cache.etag });
+      if (!datos.sinCambios) {
+        cache.etag = datos.etag;
+        cache.hojas = datos.hojas || {};
+        renderizarTabla();
       }
-      if (hoja === hojaActiva) {
-        mostrarError("");
-        actualizarEtiquetaEnVivo();
-      }
+      cache.recibido = new Date();
+      actualizarEstado();
     } catch (error) {
       console.error(error);
-      if (hoja === hojaActiva) {
-        mostrarError(`No se pudo cargar ${TITULOS[hoja]}. (${error.message})`);
-        ui.enVivo.textContent = "Sin conexión con el Excel";
-      }
+      mostrarError(`No se pudieron cargar las hojas. (${error.message})`);
+      ui.enVivo.textContent = "Sin conexión con el Excel";
     } finally {
-      enCurso.delete(hoja);
-      if (hoja === hojaActiva) ui.refrescar.classList.remove("is-loading");
+      enCurso = false;
+      ui.refrescar.classList.remove("is-loading");
+      if (forzarAlTerminar) {
+        forzarAlTerminar = false;
+        cargarHojas({ forzar: true });
+      }
     }
   }
 
+  // Error de la hoja activa (si solo esa falló) + etiqueta "En vivo".
+  function actualizarEstado() {
+    const hoja = cache.hojas[hojaActiva];
+    mostrarError(hoja && hoja.error ? `No se pudo cargar ${TITULOS[hojaActiva]}. (${hoja.error})` : "");
+    actualizarEtiquetaEnVivo();
+  }
+
   function actualizarEtiquetaEnVivo() {
-    const datos = cache[hojaActiva];
-    ui.enVivo.textContent = datos ? `● En vivo · revisado ${horaCorta(datos.recibido)}` : "Cargando…";
+    ui.enVivo.textContent = cache.recibido ? `● En vivo · revisado ${horaCorta(cache.recibido)}` : "Cargando…";
   }
 
   // ----------------------------------------------------------
@@ -90,8 +98,8 @@
   // ----------------------------------------------------------
   function renderizarTabla() {
     ui.titulo.textContent = TITULOS[hojaActiva];
-    const datos = cache[hojaActiva];
-    if (!datos) {
+    const datos = cache.hojas[hojaActiva];
+    if (!datos || datos.error) {
       ui.thead.innerHTML = "";
       ui.tbody.innerHTML = "";
       ui.mas.hidden = true;
@@ -126,32 +134,30 @@
       boton.setAttribute("aria-selected", String(activa));
     });
     ui.panelDevolucion.hidden = hoja !== HOJA_DEVOLUCIONES;
-    mostrarError("");
     renderizarTabla();
-    actualizarEtiquetaEnVivo();
+    actualizarEstado();
     try {
       localStorage.setItem(CLAVE_HOJA, hoja);
     } catch (error) {
       // sin almacenamiento: no se recuerda
     }
-    if (vistaVisible()) cargarHoja(hoja);
   }
 
   ui.pestanas.forEach((boton) => boton.addEventListener("click", () => elegirHoja(boton.dataset.hoja)));
   ui.buscar.addEventListener("input", renderizarTabla);
-  ui.refrescar.addEventListener("click", () => cargarHoja(hojaActiva, { forzar: true }));
+  ui.refrescar.addEventListener("click", () => cargarHojas({ forzar: true }));
 
-  // En vivo: solo la hoja que se está viendo, y solo con la vista abierta.
+  // En vivo: solo con la vista abierta (al abrir la página se cargan igual, ver abajo).
   setInterval(() => {
-    if (vistaVisible()) cargarHoja(hojaActiva);
+    if (vistaVisible()) cargarHojas();
   }, SEGUNDOS_EN_VIVO * 1000);
   document.addEventListener("visibilitychange", () => {
-    if (vistaVisible()) cargarHoja(hojaActiva);
+    if (vistaVisible()) cargarHojas();
   });
   window.addEventListener("hashchange", () => {
     // mostrarVista (script.js) ya cambió el "hidden" de las vistas.
     setTimeout(() => {
-      if (vistaVisible()) cargarHoja(hojaActiva);
+      if (vistaVisible()) cargarHojas();
     }, 0);
   });
 
@@ -251,8 +257,8 @@
       renderizarListaDev();
       // Se relee ya, y otra vez en un rato: justo después de escribir,
       // Excel a veces devuelve todavía la versión anterior.
-      cargarHoja(HOJA_DEVOLUCIONES, { forzar: true });
-      setTimeout(() => cargarHoja(HOJA_DEVOLUCIONES, { forzar: true }), 20000);
+      cargarHojas({ forzar: true });
+      setTimeout(() => cargarHojas({ forzar: true }), 20000);
     } catch (error) {
       console.error(error);
       avisoDev("No se pudo guardar. (" + error.message + ")", true);
@@ -300,6 +306,6 @@
     dev.imei.focus();
   });
 
-  // Al abrir la página se carga la hoja elegida (así ya está lista al entrar).
-  cargadoresDeVista.equipos = () => cargarHoja(hojaActiva);
+  // Al abrir la página se cargan las 4 hojas (así ya están listas al entrar).
+  cargadoresDeVista.equipos = () => cargarHojas();
 })();
