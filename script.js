@@ -1707,7 +1707,7 @@ el.btnRefrescar.addEventListener("click", () => {
 const CLAVE_SUBPESTANA = "catapu-produccion-subpestana";
 
 function mostrarSubpestanaProduccion(nombre) {
-  document.querySelectorAll(".subpestana").forEach((boton) => {
+  document.querySelectorAll("#vista-produccion .subpestana").forEach((boton) => {
     const activa = boton.dataset.subpestana === nombre;
     boton.classList.toggle("is-activa", activa);
     boton.setAttribute("aria-selected", String(activa));
@@ -1728,7 +1728,7 @@ function mostrarSubpestanaProduccion(nombre) {
   }
 }
 
-document.querySelectorAll(".subpestana").forEach((boton) => {
+document.querySelectorAll("#vista-produccion .subpestana").forEach((boton) => {
   boton.addEventListener("click", () => mostrarSubpestanaProduccion(boton.dataset.subpestana));
 });
 

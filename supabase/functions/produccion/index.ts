@@ -33,6 +33,11 @@
 //           otro destino salvo MUERTOS; mensaje; mancha de cámara). MUERTOS
 //           solo escribe su hoja. y REPARACION (destino Reparación)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
+//   ?accion=hojaEquipos&hoja=DEVOLUCIONES|MUERTOS|PIEZA|REPARACION[&etag=X]
+//        -> la tabla de esa pestaña (texto tal como se ve). Si el archivo no
+//           cambió desde `etag`, solo {sinCambios:true} (para el "en vivo").
+//   POST {accion:"registrarDevoluciones", responsable, items:[{imei, modelo, observacion}]}
+//        -> pestaña "DEVOLUCIONES"
 // ============================================================
 
 // El Deno global (el que da Supabase), con otro nombre para que ni VS
@@ -61,6 +66,9 @@ const HOJA_REPARADOS = "REPARADOS";
 const HOJA_PIEZA = "PIEZA";
 const HOJA_MUERTOS = "MUERTOS";
 const HOJA_REPARACION = "REPARACION"; // equipos que van a reparación (no confundir con REPARADOS)
+const HOJA_DEVOLUCIONES = "DEVOLUCIONES";
+// Pestañas que se pueden ver en la sección "Equipos" del dashboard.
+const HOJAS_EQUIPOS = [HOJA_DEVOLUCIONES, HOJA_MUERTOS, HOJA_PIEZA, HOJA_REPARACION];
 const MAX_RESULTADOS_IMEI = 20;
 
 // Perú no tiene horario de verano: siempre UTC-5.
@@ -109,6 +117,8 @@ entorno.serve(async (req: Request) => {
     if (accion === "diagnostico") resultado = await diagnostico();
     else if (accion === "registrarEntregas") resultado = await registrarEntregas(cuerpo);
     else if (accion === "registrarPulidos") resultado = await registrarPulidos(cuerpo);
+    else if (accion === "hojaEquipos") resultado = await hojaEquipos(String(p.hoja || ""), String(p.etag || ""));
+    else if (accion === "registrarDevoluciones") resultado = await registrarDevoluciones(cuerpo);
     else if (accion === "reparaciones") resultado = await reparaciones(fechaValida(p.desde), fechaValida(p.hasta));
     else if (p.imei) resultado = await buscarPorImei(p.imei);
     else if (p.entregas) resultado = await entregas();
@@ -1340,4 +1350,79 @@ async function reparaciones(desde: string, hasta: string) {
     generado: new Date().toISOString(),
     ms: { leer: msLeer, total: Date.now() - inicio },
   };
+}
+
+// ------------------------------------------------------------
+// Sección "Equipos": DEVOLUCIONES, MUERTOS, PIEZA y REPARACION
+// ------------------------------------------------------------
+// Primero se pregunta a OneDrive la versión (eTag) del archivo: es rápido
+// (~1 s, no abre el Excel). Si es la misma que ya tiene el dashboard, no
+// se lee nada más. Si cambió, se lee la tabla entera en UNA llamada, como
+// texto ya formateado (fechas "1/12/2026", IMEI completo).
+async function hojaEquipos(hoja: string, etagCliente: string) {
+  const nombre = HOJAS_EQUIPOS.find((h) => h === hoja.toUpperCase());
+  if (!nombre) throw new Error(`Pestaña no permitida: "${hoja}".`);
+  const libro = await rutaLibro();
+  const item = await graph(`${libro.replace(/\/workbook$/, "")}?$select=eTag`);
+  const etag = String(item.eTag || "");
+  if (etag && etag === etagCliente) return { sinCambios: true, etag };
+
+  const r = await graph(`${rutaHoja(libro, nombre)}/tables/itemAt(index=0)/range?$select=text`);
+  const [cabecera = [], ...resto] = (r.text || []) as string[][];
+  const columnas = cabecera.map((c) => String(c ?? "").trim());
+  const filas = resto
+    .map((f) => f.map((c) => String(c ?? "").trim()))
+    // Fuera las filas vacías (DEVOLUCIONES tiene cientos preparadas) y
+    // las que repiten la cabecera.
+    .filter((f) => f.some((c) => c !== "") && !f.every((c, i) => c === columnas[i]));
+  return { etag, hoja: nombre, columnas, filas, generado: new Date().toISOString() };
+}
+
+// DEVOLUCIONES (tabla "DevolucionesTienda"): FECHA (hoy), MODELO, IMEI,
+// OBSERVACION y REPONSABLE (así está escrito en la hoja). Usa las filas
+// vacías preparadas al final de la tabla antes de agregar nuevas. Si un
+// equipo llega sin modelo, se busca en la pestaña "2026".
+async function registrarDevoluciones(c: any) {
+  const t = (v: unknown) => String(v ?? "").trim();
+  const responsable = t(c.responsable).toUpperCase();
+  if (!responsable) throw new Error("Falta elegir el responsable.");
+  const items = (Array.isArray(c.items) ? c.items : [])
+    .map((o: any) => ({ imei: t(o?.imei).replace(/\D/g, ""), modelo: t(o?.modelo).toUpperCase(), observacion: t(o?.observacion).toUpperCase() }))
+    .filter((o: { imei: string }) => o.imei);
+  if (!items.length) throw new Error("No hay ningún IMEI para registrar.");
+  const sinObservacion = items.filter((o: { observacion: string }) => !o.observacion).map((o: { imei: string }) => o.imei);
+  if (sinObservacion.length) throw new Error("Falta la observación de: " + sinObservacion.join(", ") + ".");
+
+  return conSesion(async (libro) => {
+    // En paralelo: la tabla de DEVOLUCIONES y, si hace falta, los modelos de 2026.
+    const lectura = adelantar(() => leerTabla(libro, HOJA_DEVOLUCIONES));
+    const sinModelo = items.filter((o: { modelo: string }) => !o.modelo);
+    if (sinModelo.length) {
+      try {
+        const { valores, filaPorImei } = await leerTallerPorImei(libro, ["MODELO"], ["MODELO"]);
+        for (const o of sinModelo) {
+          const r = filaPorImei.get(o.imei);
+          if (r !== undefined) o.modelo = texto(valores["MODELO"][r]).toUpperCase();
+        }
+      } catch (err) {
+        console.warn("No se pudo buscar el modelo en 2026:", (err as Error).message);
+      }
+    }
+
+    const hoy = Math.floor(ahoraSerial());
+    await agregarATabla(libro, HOJA_DEVOLUCIONES, items.length, (fila, col, _filaExcel, i) => {
+      const o = items[i];
+      fila[col("FECHA")] = hoy;
+      fila[col("MODELO")] = o.modelo;
+      fila[col("IMEI")] = imeiCelda(o.imei);
+      fila[col("OBSERVACION", "OBERVACION", "OBSERVACIONES")] = o.observacion;
+      fila[col("RESPONSABLE", "REPONSABLE")] = responsable;
+    }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
+
+    return {
+      ok: true,
+      registrados: items.map((o: { imei: string }) => o.imei),
+      sinModelo: items.filter((o: { modelo: string }) => !o.modelo).map((o: { imei: string }) => o.imei),
+    };
+  });
 }

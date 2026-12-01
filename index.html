@@ -64,6 +64,7 @@
       <nav class="sidebar-nav">
         <a href="#produccion" class="nav-link nav-link--active" data-vista="produccion">Producción</a>
         <a href="#reparacion" class="nav-link" data-vista="reparacion">Reparación</a>
+        <a href="#equipos" class="nav-link" data-vista="equipos">Equipos</a>
         <a href="#garantias" class="nav-link" data-vista="garantias">Garantías</a>
         <a href="#tickets" class="nav-link" data-vista="tickets">Tickets</a>
       </nav>
@@ -441,6 +442,84 @@
 
     </div><!-- /vista-reparacion -->
 
+    <!-- ---------- Vista: Equipos (pestañas DEVOLUCIONES, MUERTOS, PIEZA y REPARACION del Excel) ---------- -->
+    <div class="vista" id="vista-equipos" hidden>
+
+      <header class="topbar">
+        <h1 class="page-title">Equipos</h1>
+        <div class="controls">
+          <label class="control">
+            <span class="control-label">Buscar</span>
+            <input type="search" class="search-box" id="eq-buscar" autocomplete="off"
+                   placeholder="IMEI, modelo, observación…" />
+          </label>
+          <button type="button" class="btn-refresh" id="eq-btn-refrescar" title="Volver a cargar la hoja">
+            <span class="refresh-icon">↻</span> Actualizar
+          </button>
+        </div>
+      </header>
+
+      <!-- Subpestañas: una por hoja (ver equipos.js) -->
+      <nav class="subpestanas" role="tablist" aria-label="Hojas de equipos">
+        <button type="button" class="subpestana eq-subpestana is-activa" role="tab" aria-selected="true" data-hoja="DEVOLUCIONES">Devoluciones</button>
+        <button type="button" class="subpestana eq-subpestana" role="tab" aria-selected="false" data-hoja="MUERTOS">Muertos</button>
+        <button type="button" class="subpestana eq-subpestana" role="tab" aria-selected="false" data-hoja="PIEZA">Pieza</button>
+        <button type="button" class="subpestana eq-subpestana" role="tab" aria-selected="false" data-hoja="REPARACION">Reparación</button>
+      </nav>
+
+      <p class="status-line is-error" id="eq-status" hidden></p>
+
+      <main>
+        <!-- Solo en Devoluciones: escanear IMEI + observación -->
+        <section class="panel panel-wide" id="eq-panel-devolucion">
+          <h2 class="panel-title">Registrar devolución</h2>
+
+          <div class="controls">
+            <label class="control">
+              <span class="control-label">Responsable</span>
+              <select id="dev-responsable">
+                <option value="">Elige el responsable…</option>
+              </select>
+            </label>
+            <label class="control">
+              <span class="control-label">IMEI</span>
+              <input type="text" class="search-box dev-imei" id="dev-imei" inputmode="numeric" autocomplete="off"
+                     placeholder="Escanea el IMEI" />
+            </label>
+            <label class="control dev-control-observacion">
+              <span class="control-label">Observación</span>
+              <input type="text" class="search-box" id="dev-observacion" autocomplete="off"
+                     placeholder="Escribe la observación y presiona Enter" />
+            </label>
+            <button type="button" class="btn-refresh" id="dev-btn-agregar">Agregar</button>
+          </div>
+
+          <div class="tk-fotos-seleccionadas" id="dev-lista" hidden></div>
+
+          <div class="controls escaneo-acciones">
+            <button type="button" class="btn-refresh" id="dev-btn-registrar">Registrar</button>
+            <button type="button" class="btn-refresh" id="dev-btn-limpiar">Limpiar</button>
+            <span class="status-line" id="dev-status"></span>
+          </div>
+        </section>
+
+        <section class="panel panel-wide">
+          <div class="panel-title-fila">
+            <h2 class="panel-title" id="eq-titulo">Devoluciones</h2>
+            <span class="eq-en-vivo" id="eq-en-vivo">Cargando…</span>
+          </div>
+          <div class="eq-tabla-contenedor">
+            <table class="data-table" id="eq-tabla">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p class="eq-mas" id="eq-mas" hidden></p>
+        </section>
+      </main>
+
+    </div><!-- /vista-equipos -->
+
     <!-- ---------- Vista: Garantías ---------- -->
     <div class="vista" id="vista-garantias" hidden>
 
@@ -694,6 +773,7 @@
   <script src="auth.js"></script>
   <script src="script.js"></script>
   <script src="reparacion.js"></script>
+  <script src="equipos.js"></script>
   <script src="garantias.js"></script>
   <script src="tickets.js"></script>
 </body>
