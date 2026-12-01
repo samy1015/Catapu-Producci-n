@@ -3103,12 +3103,15 @@ main {
   padding: 22px 26px 26px;
 }
 
+/* Una columna por paso; si hay muchos movimientos, se desliza a los costados. */
 .eq-pasos {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 0 6px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(190px, 1fr);
+  overflow-x: auto;
 }
 
 .eq-paso {
@@ -3216,13 +3219,45 @@ main {
     font-size: 20px;
   }
   .eq-pasos {
-    grid-template-columns: 1fr 1fr;
-    row-gap: 20px;
-  }
-  .eq-paso::after {
-    display: none;
+    grid-auto-columns: minmax(160px, 1fr);
   }
   .eq-id-fila {
     grid-template-columns: 80px 1fr auto;
   }
+}
+
+.eq-paso:not(.is-hecho) .eq-paso-fecha.eq-paso-nota {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.eq-paso-detalle {
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.eq-paso.is-hecho.is-aviso .eq-paso-icono {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+
+.eq-paso.is-hecho.is-mal .eq-paso-icono {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 16%, transparent);
+}
+
+.eq-recorrido-estado {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.eq-recorrido-estado:empty {
+  display: none;
+}
+
+.eq-recorrido-estado.is-error {
+  color: var(--bad);
 }

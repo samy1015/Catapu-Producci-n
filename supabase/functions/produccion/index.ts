@@ -37,6 +37,8 @@
 //        -> las tablas de DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (texto tal
 //           como se ve), leídas en paralelo. Si el archivo no cambió desde
 //           `etag`, solo {sinCambios:true} (para el "en vivo").
+//   ?accion=recorrido&imeis=IMEI[,IMEI2] -> movimientos de ese equipo en EQUI. POR TEC.,
+//        REPARADOS, DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (para la tarjeta del IMEI)
 //   POST {accion:"registrarDevoluciones", items:[{imei, modelo, observacion}]}
 //        -> pestaña "DEVOLUCIONES"
 // ============================================================
@@ -119,6 +121,7 @@ entorno.serve(async (req: Request) => {
     else if (accion === "registrarEntregas") resultado = await registrarEntregas(cuerpo);
     else if (accion === "registrarPulidos") resultado = await registrarPulidos(cuerpo);
     else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""));
+    else if (accion === "recorrido") resultado = await recorrido(String(p.imeis || ""));
     else if (accion === "registrarDevoluciones") resultado = await registrarDevoluciones(cuerpo);
     else if (accion === "reparaciones") resultado = await reparaciones(fechaValida(p.desde), fechaValida(p.hasta));
     else if (p.imei) resultado = await buscarPorImei(p.imei);
@@ -1434,4 +1437,100 @@ async function registrarDevoluciones(c: any) {
       sinModelo: items.filter((o: { modelo: string }) => !o.modelo).map((o: { imei: string }) => o.imei),
     };
   });
+}
+
+// ------------------------------------------------------------
+// Recorrido de un equipo (tarjeta del buscador de IMEI)
+// ------------------------------------------------------------
+// Lee las 6 hojas a la vez (una llamada por hoja: el rango usado
+// completo) y junta los movimientos de ese IMEI con su fecha.
+type Movimiento = {
+  fecha: string; hora: string; tipo: string; titulo: string; detalle: string; quien: string;
+  origen?: string; destino?: string; // solo EQUI. POR TEC. (el dashboard ordena con esto)
+};
+
+async function leerHojaEntera(libro: string, hoja: string) {
+  const r = await graph(`${rutaHoja(libro, hoja)}/usedRange(valuesOnly=true)?$select=values`);
+  const valores = (r.values || []) as Celda[][];
+  // La cabecera es la primera fila (de las 6 primeras) que tiene "IMEI".
+  for (let i = 0; i < Math.min(6, valores.length); i++) {
+    const cabecera = valores[i].map((v) => normalizarCabecera(v).replace(/\s+/g, " "));
+    if (cabecera.includes("IMEI")) return { cabecera, filas: valores.slice(i + 1) };
+  }
+  throw new Error(`No se encontró la columna IMEI en "${hoja}".`);
+}
+
+async function recorrido(imeisTexto: string) {
+  const imeis = [...new Set(imeisTexto.split(",").map((v) => v.replace(/\D/g, "")).filter((v) => v.length >= 6))];
+  if (!imeis.length) throw new Error("Falta el IMEI.");
+  const libro = await rutaLibro();
+
+  // Cada hoja: cómo convertir una fila suya en movimiento(s).
+  const fuentes: [string, (dato: (...n: string[]) => Celda, fecha: (...n: string[]) => string) => Movimiento[]][] = [
+    [HOJA_ENTREGAS, (dato, fecha) => {
+      const tecnico = texto(dato("TECNICO"));
+      const origen = texto(dato("ORIGEN", "CATEGORIA"));
+      const destino = texto(dato("DESTINO"));
+      const lista: Movimiento[] = [{
+        fecha: fecha("FECHA"), hora: serialAHora(dato("HORA")), tipo: "asignado",
+        titulo: "Asignado a técnico", detalle: origen ? `Origen: ${origen}` : "", quien: tecnico, origen, destino,
+      }];
+      const cierre = fecha("FECHA C.");
+      if (cierre) {
+        lista.push({
+          fecha: cierre, hora: serialAHora(dato("HORA C.")), tipo: "entregado",
+          titulo: "Entregado por técnico", detalle: destino ? `Destino: ${destino}` : "", quien: tecnico, origen, destino,
+        });
+      }
+      return lista;
+    }],
+    [HOJA_REPARADOS, (dato, fecha) => [{
+      fecha: fecha("FECHA DE REPARACION", "FECHA"), hora: "", tipo: "reparado",
+      titulo: "Reparado", detalle: texto(dato("FALLA")), quien: texto(dato("TECNICO")),
+    }]],
+    [HOJA_REPARACION, (dato, fecha) => [{
+      fecha: fecha("FECHA"), hora: "", tipo: "reparacion",
+      titulo: "Enviado a reparación", detalle: texto(dato("FALLA")), quien: texto(dato("RESPONSABLE")),
+    }]],
+    [HOJA_PIEZA, (dato, fecha) => [{
+      fecha: fecha("FECHA"), hora: "", tipo: "pieza",
+      titulo: "Pasó a piezas", detalle: texto(dato("OBSERVACION", "OBERVACION", "OBSERVACIONES")), quien: texto(dato("RESPONSABLE")),
+    }]],
+    [HOJA_MUERTOS, (dato, fecha) => [{
+      fecha: fecha("FECHA"), hora: "", tipo: "muerto",
+      titulo: "Muerto", detalle: texto(dato("MOTIVO")), quien: "",
+    }]],
+    [HOJA_DEVOLUCIONES, (dato, fecha) => [{
+      fecha: fecha("FECHA"), hora: "", tipo: "devolucion",
+      titulo: "Devolución", detalle: texto(dato("OBSERVACION", "OBERVACION", "OBSERVACIONES")), quien: texto(dato("RESPONSABLE", "REPONSABLE")),
+    }]],
+  ];
+
+  const errores: string[] = [];
+  const porHoja = await Promise.all(fuentes.map(async ([hoja, convertir]) => {
+    try {
+      const { cabecera, filas } = await leerHojaEntera(libro, hoja);
+      const columnasImei = cabecera.map((n, i) => (n === "IMEI" || n === "IMEI 2" ? i : -1)).filter((i) => i !== -1);
+      const movimientos: Movimiento[] = [];
+      for (const fila of filas) {
+        if (!columnasImei.some((i) => imeis.includes(texto(fila[i])))) continue;
+        const dato = (...nombres: string[]) => {
+          const i = cabecera.findIndex((n) => nombres.includes(n));
+          return i === -1 ? null : fila[i];
+        };
+        const fecha = (...nombres: string[]) => {
+          const v = dato(...nombres);
+          return serialAFecha(v) || "";
+        };
+        movimientos.push(...convertir(dato, fecha));
+      }
+      return movimientos;
+    } catch (err) {
+      errores.push(`${hoja}: ${(err as Error).message}`);
+      return [];
+    }
+  }));
+
+  const movimientos = porHoja.flat().sort((a, b) => `${a.fecha} ${a.hora}`.localeCompare(`${b.fecha} ${b.hora}`));
+  return { movimientos, errores };
 }

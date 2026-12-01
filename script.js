@@ -1482,6 +1482,119 @@ const ICONOS_RECORRIDO = {
   chequeo: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
 };
 
+// Movimientos de las otras hojas: ícono y color de cada tipo.
+const TIPOS_MOVIMIENTO = {
+  asignado: { icono: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-4 4-5.5 7-5.5s6 1.5 7 5.5"/>', clase: "" },
+  entregado: { icono: '<path d="M5 12h12M13 7l5 5-5 5"/>', clase: "" },
+  reparado: { icono: '<path d="M14.5 5.5a4 4 0 0 0-5 5L4 16v4h4l5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5z"/>', clase: "" },
+  reparacion: { icono: '<path d="M14.5 5.5a4 4 0 0 0-5 5L4 16v4h4l5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5z"/>', clase: "is-aviso" },
+  pieza: { icono: '<rect x="4" y="7" width="16" height="12" rx="2"/><path d="M9 7V5h6v2"/>', clase: "is-aviso" },
+  muerto: { icono: '<path d="M7 7l10 10M17 7L7 17"/>', clase: "is-mal" },
+  devolucion: { icono: '<path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2"/>', clase: "is-aviso" },
+};
+
+let contadorRecorridos = 0;
+const pasosPorTarjeta = new Map(); // id de tarjeta -> pasos de la hoja del año
+
+function pasosHtml(pasos) {
+  const h = escaparHtml;
+  return pasos.map((p, i) => {
+    const siguiente = pasos[i + 1];
+    const icono = p.tipo ? TIPOS_MOVIMIENTO[p.tipo]?.icono || "" : ICONOS_RECORRIDO[p.icono];
+    const clase = p.tipo ? TIPOS_MOVIMIENTO[p.tipo]?.clase || "" : "";
+    const fechaTexto = fechaCorta(p.fecha) ? `${fechaCorta(p.fecha)}${p.hora ? " · " + p.hora : ""}` : "";
+    return `
+    <li class="eq-paso${p.hecho ? " is-hecho" : ""}${clase ? " " + clase : ""}${siguiente && siguiente.hecho && p.hecho ? " linea-hecha" : ""}">
+      <span class="eq-paso-icono"><svg viewBox="0 0 24 24" aria-hidden="true">${icono}</svg></span>
+      <span class="eq-paso-titulo">${h(p.titulo)}</span>
+      <span class="eq-paso-fecha${p.nota ? " eq-paso-nota" : ""}">${h(fechaTexto || p.nota || (p.hecho ? "—" : "Pendiente"))}</span>
+      ${p.detalle ? `<span class="eq-paso-detalle">${h(p.detalle)}</span>` : ""}
+      ${p.quien ? `<span class="eq-paso-quien">${h(p.quien)}</span>` : ""}
+    </li>`;
+  }).join("");
+}
+
+// Junta los pasos del año con los movimientos y los ordena por fecha y
+// hora. Solo EQUI. POR TEC. guarda la hora; lo demás se ubica respecto a
+// la entrega del técnico de ese mismo día, porque se anota en ese momento:
+//   - batería y chequeo (hoja del año): justo ANTES de la entrega
+//     (batería en la entrega de origen LOTE, chequeo en la de destino ENCAJE)
+//   - reparado, enviado a reparación, piezas, muerto: justo DESPUÉS de la
+//     entrega con ese destino
+// Sin entrega ese día: ingreso, devolución y pulido al inicio del día; el
+// resto al final. Un paso sin fecha (pendiente / "NO") va justo después
+// del paso anterior de la hoja del año.
+function unirRecorrido(pasosBase, movimientos) {
+  const sinTilde = (v) => claveDetalle(v || "");
+  const extra = movimientos.map((m) => ({
+    ...m,
+    quien: comoNombre(m.quien),
+    detalle: m.detalle ? comoFrase(m.detalle) : "",
+    hecho: true,
+  }));
+  const entregas = extra.filter((m) => m.tipo === "entregado" && m.fecha);
+
+  // Clave "AAAA-MM-DD HH:MM~n": ~5 = el movimiento con hora; ~2/~3 antes, ~7 después.
+  const claveConHora = (m) => `${m.fecha} ${m.hora || "12:00"}~5`;
+  function entregaDelDia(fecha, prueba) {
+    const delDia = entregas.filter((e) => e.fecha === fecha);
+    return delDia.find(prueba) || delDia[0] || null;
+  }
+  const destinoEs = (texto) => (e) => sinTilde(e.destino).includes(texto);
+
+  function claveSinHora(tipo, fecha) {
+    const reglas = {
+      bateria: [(e) => sinTilde(e.origen) === "LOTE", "~2", "23:57"],
+      chequeo: [destinoEs("ENCAJE"), "~3", "23:58"],
+      reparado: [destinoEs("REPARAC"), "~7", "23:59"],
+      reparacion: [destinoEs("REPARAC"), "~7", "23:59"],
+      pieza: [destinoEs("PIEZA"), "~7", "23:59"],
+      muerto: [destinoEs("MUERTO"), "~7", "23:59"],
+    };
+    const inicio = { ingreso: "00:00~1", devolucion: "00:00~2", pulido: "00:00~3" };
+    if (inicio[tipo]) return `${fecha} ${inicio[tipo]}`;
+    const [prueba, posicion, sinEntrega] = reglas[tipo] || [null, "~7", "23:59"];
+    const entrega = prueba ? entregaDelDia(fecha, prueba) : entregaDelDia(fecha, () => true);
+    return entrega ? `${fecha} ${entrega.hora || "12:00"}${posicion}` : `${fecha} ${sinEntrega}~5`;
+  }
+
+  let claveAnterior = "";
+  const base = pasosBase.map((p, i) => {
+    // Sin fecha: "NO" (no se pule) queda en su lugar; lo pendiente, al final.
+    const clave = p.fecha ? claveSinHora(p.icono, p.fecha) : p.nota ? `${claveAnterior}~${i}` : `9999~${i}`;
+    if (p.fecha) claveAnterior = clave;
+    return { ...p, clave };
+  });
+  extra.forEach((m) => {
+    if (!m.fecha) m.clave = "9999";
+    else if (m.hora) m.clave = claveConHora(m);
+    else m.clave = claveSinHora(m.tipo, m.fecha);
+  });
+  return [...base, ...extra].sort((a, b) => (a.clave < b.clave ? -1 : a.clave > b.clave ? 1 : 0));
+}
+
+async function cargarRecorridoImei(lista) {
+  const id = Number(lista.dataset.recorrido);
+  const estado = document.querySelector(`[data-recorrido-estado="${id}"]`);
+  if (!lista.dataset.imeis) return;
+  if (estado) estado.textContent = "Buscando movimientos en las demás hojas…";
+  try {
+    const datos = await llamarExcel({ accion: "recorrido", imeis: lista.dataset.imeis });
+    if (!lista.isConnected) return; // ya se hizo otra búsqueda
+    lista.innerHTML = pasosHtml(unirRecorrido(pasosPorTarjeta.get(id) || [], datos.movimientos || []));
+    if (estado) {
+      estado.textContent = datos.errores?.length ? `No se pudieron leer: ${datos.errores.join("; ")}` : "";
+      estado.classList.toggle("is-error", !!datos.errores?.length);
+    }
+  } catch (error) {
+    console.error(error);
+    if (estado && lista.isConnected) {
+      estado.textContent = `No se pudieron cargar los movimientos. (${error.message})`;
+      estado.classList.add("is-error");
+    }
+  }
+}
+
 function renderizarDetalleImei(registro) {
   const porClave = new Map(Object.entries(registro).map(([k, v]) => [claveDetalle(k), v]));
   const dato = (clave) => {
@@ -1546,23 +1659,23 @@ function renderizarDetalleImei(registro) {
   const mancha = dato("MANCHA DE CAMARA");
 
   // Recorrido en el taller
-  const pasos = [
-    { icono: "ingreso", titulo: "Ingreso", fecha: fIngreso, quien: fIngreso ? "Recepción" : "" },
-    { icono: "pulido", titulo: "Pulido", fecha: fPulido, quien: comoNombre(pulidor) },
+  // Recorrido en el taller: pasos de la hoja del año. Los movimientos de
+  // las otras hojas (EQUI. POR TEC., REPARADOS, etc.) se agregan después,
+  // al llegar (ver cargarRecorridoImei).
+  const pasosBase = [
+    // `orden`: para ordenar pasos del mismo día que no traen hora.
+    { icono: "ingreso", titulo: "Ingreso", fecha: fIngreso, hora: "", orden: "00:00", quien: fIngreso ? "Recepción" : "" },
+    // Columna PULIDO = "NO": no se pule; se muestra "NO" en vez de "Pendiente".
+    { icono: "pulido", titulo: "Pulido", fecha: fPulido, hora: "", orden: "12:00", quien: comoNombre(pulidor), nota: !fPulido && claveDetalle(dato("PULIDO")) === "NO" ? "NO" : "" },
     {
-      icono: "bateria", titulo: "Cambio de batería", fecha: fBateria,
+      icono: "bateria", titulo: "Cambio de batería", fecha: fBateria, hora: "", orden: "23:57",
       quien: bateriaPasa ? "No requirió (pasa)" : comoNombre(tecBateria),
     },
-    { icono: "chequeo", titulo: "Chequeo", fecha: fChequeo, quien: comoNombre(tecChequeo) },
+    { icono: "chequeo", titulo: "Chequeo", fecha: fChequeo, hora: "", orden: "23:58", quien: comoNombre(tecChequeo) },
   ].map((p) => ({ ...p, hecho: !!(p.fecha || p.quien) }));
-
-  const recorrido = pasos.map((p, i) => `
-    <li class="eq-paso${p.hecho ? " is-hecho" : ""}${i < pasos.length - 1 && pasos[i + 1].hecho && p.hecho ? " linea-hecha" : ""}">
-      <span class="eq-paso-icono"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONOS_RECORRIDO[p.icono]}</svg></span>
-      <span class="eq-paso-titulo">${h(p.titulo)}</span>
-      <span class="eq-paso-fecha">${h(fechaCorta(p.fecha) || (p.hecho ? "—" : "Pendiente"))}</span>
-      ${p.quien ? `<span class="eq-paso-quien">${h(p.quien)}</span>` : ""}
-    </li>`).join("");
+  const idRecorrido = ++contadorRecorridos;
+  pasosPorTarjeta.set(idRecorrido, pasosBase);
+  const imeisRecorrido = [imei, imei2].filter(Boolean).join(",");
 
   // "NOVIEMBRE 2026C" -> "Noviembre 2026C"
   const loteTexto = comoFrase(lote).replace(/(\d)([a-z]+)$/, (_, d, l) => d + l.toUpperCase());
@@ -1632,7 +1745,8 @@ function renderizarDetalleImei(registro) {
 
       <section class="eq-recorrido">
         <h4 class="eq-seccion-titulo">Recorrido en el taller</h4>
-        <ol class="eq-pasos">${recorrido}</ol>
+        <ol class="eq-pasos" data-recorrido="${idRecorrido}" data-imeis="${h(imeisRecorrido)}">${pasosHtml(pasosBase)}</ol>
+        <p class="eq-recorrido-estado" data-recorrido-estado="${idRecorrido}"></p>
       </section>
 
       ${imei ? `
@@ -1839,11 +1953,21 @@ async function buscarPorImei() {
       return;
     }
 
+    pasosPorTarjeta.clear();
     let html = respuesta.filas.map(renderizarDetalleImei).join("");
     if (respuesta.total > respuesta.filas.length) {
       html += `<p class="imei-not-found">Mostrando ${respuesta.filas.length} de ${respuesta.total} coincidencias. Escribe más dígitos para acotar.</p>`;
     }
     el.resultadoImei.innerHTML = html;
+    // Movimientos de las demás hojas: solo para las primeras tarjetas
+    // (con muchas coincidencias sería pedir demasiado a la vez).
+    el.resultadoImei.querySelectorAll(".eq-pasos[data-recorrido]").forEach((lista, i) => {
+      if (i < 3) cargarRecorridoImei(lista);
+      else {
+        const estado = document.querySelector(`[data-recorrido-estado="${lista.dataset.recorrido}"]`);
+        if (estado) estado.innerHTML = `<button type="button" class="btn-historial-imei eq-btn-movimientos" data-recorrido="${lista.dataset.recorrido}">Ver movimientos en las demás hojas</button>`;
+      }
+    });
   } catch (error) {
     if (id !== idBusquedaImei) return;
     console.error(error);
@@ -2094,6 +2218,11 @@ el.tablaModelos.addEventListener("click", (evento) => {
 el.resultadoImei.addEventListener("click", (evento) => {
   const boton = evento.target.closest(".btn-historial-imei");
   if (boton) alternarHistorialImei(boton);
+  const verMovimientos = evento.target.closest(".eq-btn-movimientos");
+  if (verMovimientos) {
+    const lista = el.resultadoImei.querySelector(`.eq-pasos[data-recorrido="${verMovimientos.dataset.recorrido}"]`);
+    if (lista) cargarRecorridoImei(lista);
+  }
   const copiar = evento.target.closest(".eq-copiar");
   if (copiar && navigator.clipboard) {
     navigator.clipboard.writeText(copiar.dataset.copiar).then(() => {
