@@ -30,7 +30,8 @@
 //        -> "EQUI. POR TEC." (abrir/cerrar). Al cerrar, además: REPARADOS (si
 //           hubo reparación), PIEZA / MUERTOS (según el destino) y "2026"
 //           (chequeo/batería si es LOTE+ENCAJE; solo batería si es LOTE con
-//           otro destino; mensaje; mancha de cámara) y REPARACION (destino Reparación)
+//           otro destino salvo MUERTOS; mensaje; mancha de cámara). MUERTOS
+//           solo escribe su hoja. y REPARACION (destino Reparación)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
 // ============================================================
 
@@ -725,8 +726,10 @@ async function registrarEntregas(c: any) {
       .filter((o: ItemCierre) => o.imei);
     if (!items.length) throw new Error("No hay ningún IMEI para procesar.");
     // Mensaje y mancha de cámara solo valen con destino ENCAJE (cualquier origen).
+    // MUERTOS solo va a su hoja (y se cierra en EQUI. POR TEC.): nada de REPARADOS.
     for (const o of items) {
       if (sinTildes(o.destino) !== "ENCAJE") o.mensaje = o.mancha = "";
+      if (sinTildes(o.destino) === "MUERTOS") o.reparacion = "";
     }
     return conSesion((libro) => cerrarEquipos(libro, items));
   }
@@ -852,8 +855,10 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
     const esLote = sinTildes(texto(colOrigen[r])) === "LOTE";
     const esLoteEncaje = esLote && sinTildes(item.destino) === "ENCAJE";
     // Batería en "2026" solo si el origen es LOTE, con cualquier destino
-    // (con ENCAJE ya la anota el chequeo), con el técnico que tenía el equipo.
-    const conBateria = esLote && !esLoteEncaje;
+    // menos MUERTOS (con ENCAJE ya la anota el chequeo), con el técnico que
+    // tenía el equipo.
+    const esMuerto = sinTildes(item.destino) === "MUERTOS";
+    const conBateria = esLote && !esLoteEncaje && !esMuerto;
     if (esLoteEncaje || conBateria || item.mensaje || item.mancha) {
       paraTaller.push({
         imei: item.imei,
