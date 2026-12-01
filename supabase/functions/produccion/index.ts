@@ -36,7 +36,7 @@
 //   ?accion=hojaEquipos&hoja=DEVOLUCIONES|MUERTOS|PIEZA|REPARACION[&etag=X]
 //        -> la tabla de esa pestaña (texto tal como se ve). Si el archivo no
 //           cambió desde `etag`, solo {sinCambios:true} (para el "en vivo").
-//   POST {accion:"registrarDevoluciones", responsable, items:[{imei, modelo, observacion}]}
+//   POST {accion:"registrarDevoluciones", items:[{imei, modelo, observacion}]}
 //        -> pestaña "DEVOLUCIONES"
 // ============================================================
 
@@ -1378,14 +1378,12 @@ async function hojaEquipos(hoja: string, etagCliente: string) {
   return { etag, hoja: nombre, columnas, filas, generado: new Date().toISOString() };
 }
 
-// DEVOLUCIONES (tabla "DevolucionesTienda"): FECHA (hoy), MODELO, IMEI,
-// OBSERVACION y REPONSABLE (así está escrito en la hoja). Usa las filas
+// DEVOLUCIONES (tabla "DevolucionesTienda"): FECHA (hoy), MODELO, IMEI y
+// OBSERVACION. La columna REPONSABLE no se toca. Usa las filas
 // vacías preparadas al final de la tabla antes de agregar nuevas. Si un
 // equipo llega sin modelo, se busca en la pestaña "2026".
 async function registrarDevoluciones(c: any) {
   const t = (v: unknown) => String(v ?? "").trim();
-  const responsable = t(c.responsable).toUpperCase();
-  if (!responsable) throw new Error("Falta elegir el responsable.");
   const items = (Array.isArray(c.items) ? c.items : [])
     .map((o: any) => ({ imei: t(o?.imei).replace(/\D/g, ""), modelo: t(o?.modelo).toUpperCase(), observacion: t(o?.observacion).toUpperCase() }))
     .filter((o: { imei: string }) => o.imei);
@@ -1416,7 +1414,6 @@ async function registrarDevoluciones(c: any) {
       fila[col("MODELO")] = o.modelo;
       fila[col("IMEI")] = imeiCelda(o.imei);
       fila[col("OBSERVACION", "OBERVACION", "OBSERVACIONES")] = o.observacion;
-      fila[col("RESPONSABLE", "REPONSABLE")] = responsable;
     }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
 
     return {

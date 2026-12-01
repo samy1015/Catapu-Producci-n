@@ -15,7 +15,6 @@
   const SEGUNDOS_EN_VIVO = 15;
   const MAX_FILAS = 300; // más que esto, se pide usar el buscador
   const CLAVE_HOJA = "catapu-equipos-hoja";
-  const CLAVE_RESPONSABLE = "catapu-devoluciones-responsable";
   const HOJA_DEVOLUCIONES = "DEVOLUCIONES";
   const TITULOS = { DEVOLUCIONES: "Devoluciones", MUERTOS: "Muertos", PIEZA: "Pieza", REPARACION: "Reparación" };
 
@@ -167,7 +166,6 @@
   // Registrar devoluciones (escanear IMEI + observación)
   // ----------------------------------------------------------
   const dev = {
-    responsable: document.getElementById("dev-responsable"),
     imei: document.getElementById("dev-imei"),
     observacion: document.getElementById("dev-observacion"),
     agregar: document.getElementById("dev-btn-agregar"),
@@ -177,24 +175,6 @@
     status: document.getElementById("dev-status"),
   };
   let devItems = []; // {imei, modelo, observacion}
-
-  // Mismos nombres que el selector de técnico del escaneo de Producción.
-  document.querySelectorAll("#escaneo-tecnico option").forEach((opcion) => {
-    if (opcion.value) dev.responsable.add(new Option(opcion.textContent, opcion.value));
-  });
-  try {
-    const guardado = localStorage.getItem(CLAVE_RESPONSABLE);
-    if (guardado) dev.responsable.value = guardado;
-  } catch (error) {
-    // sin almacenamiento
-  }
-  dev.responsable.addEventListener("change", () => {
-    try {
-      localStorage.setItem(CLAVE_RESPONSABLE, dev.responsable.value);
-    } catch (error) {
-      // sin almacenamiento
-    }
-  });
 
   function avisoDev(texto, esError = false) {
     dev.status.textContent = texto;
@@ -248,7 +228,6 @@
   }
 
   async function registrarDevoluciones() {
-    if (!dev.responsable.value) return avisoDev("Elige el responsable.", true);
     // Si quedó algo escrito sin "Agregar", se agrega antes de registrar.
     if (dev.imei.value.trim() || dev.observacion.value.trim()) {
       agregarDevolucion();
@@ -263,7 +242,6 @@
     try {
       const datos = await llamarExcel({}, {
         accion: "registrarDevoluciones",
-        responsable: dev.responsable.value,
         items: devItems,
       });
       const partes = [`${datos.registrados.length} devolución(es) registrada(s).`];
