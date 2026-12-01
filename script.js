@@ -1391,35 +1391,6 @@ async function aceptarEscaneo() {
 // búsqueda se le pide a la función (?imei=...), que busca en las
 // pestañas "2026" y "2025" y devuelve solo las filas que coinciden,
 // con todas sus columnas ("HOJA" dice de qué pestaña salió).
-const ETIQUETAS_DETALLE_IMEI = [
-  ["HOJA", "Año (hoja)", "texto"],
-  ["MODELO", "Modelo", "texto"],
-  ["CAPACIDAD", "Capacidad", "texto"],
-  ["IMEI", "IMEI", "texto"],
-  ["imei 2", "IMEI 2", "texto"],
-  ["% BATERIA", "% Batería", "porcentaje"],
-  ["CICLOS", "Ciclos", "texto"],
-  ["GRADO", "Grado", "texto"],
-  ["COLOR", "Color", "texto"],
-  ["N° MODELO", "N° modelo", "texto"],
-  ["LOTE", "Lote", "texto"],
-  ["FECHA", "Fecha de ingreso", "fecha"],
-  ["PULIDOR", "Pulidor", "texto"],
-  ["FECHA DE PULIDO", "Fecha de pulido", "fecha"],
-  ["PULIDO", "Pulido", "texto"],
-  ["HABILITADOR", "Habilitador", "texto"],
-  ["FECHA CAMBIO BATERIA", "Fecha cambio de batería", "fecha"],
-  ["BATERIA", "Técnico batería", "texto"],
-  ["FECHA DE CHEQUEO", "Fecha de chequeo", "fecha"],
-  ["CHEQUEO", "Técnico chequeo", "texto"],
-  ["MANCHA DE CAMARA", "Mancha de cámara", "texto"],
-  ["FALLA", "Falla", "texto"],
-  ["MENSAJE", "Mensaje", "texto"],
-  ["OBSERVACIONES", "Observaciones", "texto"],
-  ["PIEZA CAMBIADA (ORIGINAL)", "Pieza cambiada (original)", "texto"],
-  ["GRADO ORIGEN", "Grado origen", "texto"],
-];
-
 function formatearValorDetalle(valor, tipo) {
   if (valor === null || valor === undefined || valor === "") return "—";
 
@@ -1444,27 +1415,232 @@ function claveDetalle(texto) {
   return String(texto).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase();
 }
 
+// ---------- Tarjeta del equipo (resultado de la búsqueda) ----------
+// "IPHONE 15 PRO MAX" -> "iPhone 15 Pro Max"
+function nombreModeloBonito(texto) {
+  return String(texto || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p) => {
+      const m = p.toUpperCase();
+      if (m === "IPHONE") return "iPhone";
+      if (m === "IPAD") return "iPad";
+      if (m.length <= 2 && /^[A-Z]+$/.test(m)) return m; // SE, XR…
+      return m.charAt(0) + m.slice(1).toLowerCase();
+    })
+    .join(" ");
+}
+
+// "TITANIO AZUL" -> "Titanio azul"
+function comoFrase(texto) {
+  const t = String(texto || "").trim().toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+// "JUANPABLO A." -> "Juanpablo A."
+function comoNombre(texto) {
+  return String(texto || "").trim().toLowerCase().replace(/(^|\s)(\S)/g, (_, a, b) => a + b.toUpperCase());
+}
+
+// Color aproximado para el puntito del color del equipo.
+const COLORES_EQUIPO = [
+  ["MEDIANOCHE", "#232a36"], ["ESTELAR", "#ece6dc"], ["DESIERTO", "#c9a77c"], ["NATURAL", "#b9b2a6"],
+  ["NEGRO", "#2b2b2b"], ["BLANCO", "#f2f2f2"], ["AZUL", "#4a74b8"], ["ROJO", "#d23b3b"],
+  ["VERDE", "#4f8a5b"], ["MORADO", "#8f6bb5"], ["PURPURA", "#8f6bb5"], ["LILA", "#b39ddb"],
+  ["ROSA", "#f2a7b8"], ["AMARILLO", "#f2d04b"], ["DORADO", "#d9b36c"], ["ORO", "#d9b36c"],
+  ["PLATA", "#c8cbcf"], ["PLATEADO", "#c8cbcf"], ["GRAFITO", "#5b5e63"], ["GRIS", "#7b7f85"],
+];
+
+function colorDeEquipo(nombre) {
+  const n = claveDetalle(nombre);
+  const encontrado = COLORES_EQUIPO.find(([clave]) => n.includes(clave));
+  return encontrado ? encontrado[1] : "var(--text-dim)";
+}
+
+function fechaCorta(valor) {
+  const f = formatearValorDetalle(valor, "fecha");
+  return f === "—" ? "" : f;
+}
+
+function diasEntre(desde, hasta) {
+  const a = Date.parse(String(desde || "").slice(0, 10));
+  const b = Date.parse(String(hasta || "").slice(0, 10));
+  if (isNaN(a) || isNaN(b)) return null;
+  return Math.max(0, Math.round((b - a) / 86400000));
+}
+
+function hoyIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+const ICONOS_RECORRIDO = {
+  ingreso: '<path d="M12 6v12M6 12h12"/>',
+  pulido: '<path d="M12 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>',
+  bateria: '<rect x="4" y="8" width="14" height="8" rx="2"/><path d="M20 11v2"/>',
+  chequeo: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+};
+
 function renderizarDetalleImei(registro) {
   const porClave = new Map(Object.entries(registro).map(([k, v]) => [claveDetalle(k), v]));
-  const campos = ETIQUETAS_DETALLE_IMEI.map(([clave, etiqueta, tipo]) => {
-    const valor = formatearValorDetalle(porClave.get(claveDetalle(clave)), tipo);
-    return `
-      <div class="imei-field">
-        <span class="imei-field-label">${escaparHtml(etiqueta)}</span>
-        <span class="imei-field-value">${escaparHtml(valor)}</span>
-      </div>`;
-  }).join("");
+  const dato = (clave) => {
+    const v = porClave.get(claveDetalle(clave));
+    return v === null || v === undefined ? "" : String(v).trim();
+  };
+  const h = escaparHtml;
 
-  const imei = String(registro["IMEI"] ?? registro["Imei"] ?? registro["imei"] ?? "").replace(/\D/g, "");
+  const imei = dato("IMEI").replace(/\D/g, "");
+  const imei2 = dato("IMEI 2").replace(/\D/g, "");
+  const capacidad = dato("CAPACIDAD");
+  const capacidadTexto = /^\d+$/.test(capacidad) ? `${capacidad} GB` : capacidad;
+  const color = dato("COLOR");
+  const lote = dato("LOTE");
+  const grado = dato("GRADO").toUpperCase();
+
+  const fIngreso = dato("FECHA"), fPulido = dato("FECHA DE PULIDO");
+  const fBateria = dato("FECHA CAMBIO BATERIA"), fChequeo = dato("FECHA DE CHEQUEO");
+  const tecBateria = dato("BATERIA"), tecChequeo = dato("CHEQUEO"), pulidor = dato("PULIDOR");
+  const bateriaPasa = claveDetalle(tecBateria) === "PASA";
+
+  // Estado general (el paso más avanzado que tenga)
+  let estado = { texto: "Ingresado", clase: "neutro" };
+  if (fPulido || pulidor) estado = { texto: "En taller · pulido", clase: "proceso" };
+  if (fBateria || bateriaPasa) estado = { texto: "En taller · batería", clase: "proceso" };
+  if (fChequeo) estado = { texto: "Listo · chequeado", clase: "listo" };
+  const dias = diasEntre(fIngreso, fChequeo || hoyIso());
+  const diasTexto = dias === null ? "" : `${dias} día${dias === 1 ? "" : "s"} en taller`;
+
+  // Batería (en el Excel viene como fracción: 0.84 = 84%)
+  const bateriaCruda = dato("% BATERIA");
+  const bateriaNum = Number(bateriaCruda);
+  const pct = bateriaCruda !== "" && !isNaN(bateriaNum) ? Math.round(bateriaNum <= 1 ? bateriaNum * 100 : bateriaNum) : null;
+  const claseBateria = pct === null ? "" : pct >= 80 ? "is-bien" : pct >= 70 ? "is-medio" : "is-mal";
+  const RADIO = 34, CIRC = 2 * Math.PI * RADIO;
+  const anillo = `
+    <svg class="eq-anillo ${claseBateria}" viewBox="0 0 80 80" aria-hidden="true">
+      <circle cx="40" cy="40" r="${RADIO}" class="eq-anillo-fondo"/>
+      ${pct === null ? "" : `<circle cx="40" cy="40" r="${RADIO}" class="eq-anillo-valor"
+        stroke-dasharray="${((CIRC * Math.min(pct, 100)) / 100).toFixed(1)} ${CIRC.toFixed(1)}" transform="rotate(-90 40 40)"/>`}
+    </svg>`;
+
+  // Identificación
+  const filaId = (etiqueta, valor, copiable) => valor ? `
+    <div class="eq-id-fila">
+      <span class="eq-id-etiqueta">${h(etiqueta)}</span>
+      <span class="eq-id-valor">${h(valor)}</span>
+      ${copiable ? `<button type="button" class="eq-copiar" data-copiar="${h(valor)}" title="Copiar" aria-label="Copiar ${h(etiqueta)}">⧉</button>` : ""}
+    </div>` : "";
+  const extrasId = [
+    ["Habilitador", dato("HABILITADOR")],
+    ["Grado origen", dato("GRADO ORIGEN")],
+  ].filter(([, v]) => v);
+
+  // Incidencias
+  const incidencias = [
+    ["Falla", dato("FALLA")],
+    ["Mensaje", dato("MENSAJE")],
+    ["Observaciones", dato("OBSERVACIONES")],
+    ["Pieza cambiada", dato("PIEZA CAMBIADA (ORIGINAL)")],
+  ].filter(([, v]) => v);
+  const mancha = dato("MANCHA DE CAMARA");
+
+  // Recorrido en el taller
+  const pasos = [
+    { icono: "ingreso", titulo: "Ingreso", fecha: fIngreso, quien: fIngreso ? "Recepción" : "" },
+    { icono: "pulido", titulo: "Pulido", fecha: fPulido, quien: comoNombre(pulidor) },
+    {
+      icono: "bateria", titulo: "Cambio de batería", fecha: fBateria,
+      quien: bateriaPasa ? "No requirió (pasa)" : comoNombre(tecBateria),
+    },
+    { icono: "chequeo", titulo: "Chequeo", fecha: fChequeo, quien: comoNombre(tecChequeo) },
+  ].map((p) => ({ ...p, hecho: !!(p.fecha || p.quien) }));
+
+  const recorrido = pasos.map((p, i) => `
+    <li class="eq-paso${p.hecho ? " is-hecho" : ""}${i < pasos.length - 1 && pasos[i + 1].hecho && p.hecho ? " linea-hecha" : ""}">
+      <span class="eq-paso-icono"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONOS_RECORRIDO[p.icono]}</svg></span>
+      <span class="eq-paso-titulo">${h(p.titulo)}</span>
+      <span class="eq-paso-fecha">${h(fechaCorta(p.fecha) || (p.hecho ? "—" : "Pendiente"))}</span>
+      ${p.quien ? `<span class="eq-paso-quien">${h(p.quien)}</span>` : ""}
+    </li>`).join("");
+
+  // "NOVIEMBRE 2026C" -> "Noviembre 2026C"
+  const loteTexto = comoFrase(lote).replace(/(\d)([a-z]+)$/, (_, d, l) => d + l.toUpperCase());
 
   return `
-    <div class="imei-result-block">
-      <div class="imei-detail">${campos}</div>
+    <article class="imei-result-block eq-tarjeta">
+      <header class="eq-cabecera">
+        <div class="eq-icono-equipo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/></svg>
+        </div>
+        <div class="eq-titulos">
+          <h3 class="eq-nombre">${h(nombreModeloBonito(dato("MODELO")) || "Equipo")}${capacidadTexto ? ` <span class="eq-capacidad">· ${h(capacidadTexto)}</span>` : ""}</h3>
+          <div class="eq-chips">
+            ${color ? `<span class="eq-chip"><span class="eq-punto" style="background:${colorDeEquipo(color)}"></span>${h(comoFrase(color))}</span>` : ""}
+            ${lote ? `<span class="eq-chip">Lote <strong>${h(loteTexto)}</strong></span>` : ""}
+            ${dato("HOJA") ? `<span class="eq-chip eq-chip--tenue">Hoja ${h(dato("HOJA"))}</span>` : ""}
+          </div>
+        </div>
+        <div class="eq-cabecera-der">
+          ${grado ? `
+          <div class="eq-grado eq-grado--${h(grado.charAt(0))}">
+            <span class="eq-grado-letra">${h(grado)}</span>
+            <span class="eq-grado-etiqueta">Grado</span>
+          </div>` : ""}
+          <div class="eq-estado">
+            <span class="eq-estado-pill eq-estado--${estado.clase}"><span class="eq-estado-punto"></span>${h(estado.texto)}</span>
+            ${diasTexto ? `<span class="eq-dias">${h(diasTexto)}</span>` : ""}
+          </div>
+        </div>
+      </header>
+
+      <div class="eq-secciones">
+        <section class="eq-seccion">
+          <h4 class="eq-seccion-titulo">Identificación</h4>
+          ${filaId("IMEI", imei, true)}
+          ${filaId("IMEI 2", imei2, true)}
+          ${filaId("N° modelo", dato("N° MODELO"), false)}
+          ${extrasId.map(([e, v]) => filaId(e, v, false)).join("")}
+        </section>
+
+        <section class="eq-seccion">
+          <h4 class="eq-seccion-titulo">Batería</h4>
+          <div class="eq-bateria">
+            <div class="eq-anillo-caja">
+              ${anillo}
+              <span class="eq-anillo-texto">${pct === null ? "—" : pct + "%"}</span>
+            </div>
+            <div class="eq-ciclos">
+              <span class="eq-id-etiqueta">Ciclos</span>
+              <strong>${h(dato("CICLOS") || "—")}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="eq-seccion">
+          <h4 class="eq-seccion-titulo">Estado</h4>
+          <div class="eq-mancha">
+            <span>Mancha de cámara</span>
+            ${mancha ? `<span class="eq-etiqueta-aviso">${h(comoFrase(mancha))}</span>` : `<span class="eq-etiqueta-ok">No</span>`}
+          </div>
+          <h4 class="eq-seccion-titulo eq-seccion-titulo--sub">Incidencias</h4>
+          ${incidencias.length
+            ? `<ul class="eq-incidencias">${incidencias.map(([e, v]) => `<li><span class="eq-id-etiqueta">${h(e)}</span><span>${h(v)}</span></li>`).join("")}</ul>`
+            : `<div class="eq-sin-incidencias"><span class="eq-check" aria-hidden="true">✓</span> Sin falla, mensaje, observaciones ni piezas cambiadas</div>`}
+        </section>
+      </div>
+
+      <section class="eq-recorrido">
+        <h4 class="eq-seccion-titulo">Recorrido en el taller</h4>
+        <ol class="eq-pasos">${recorrido}</ol>
+      </section>
+
       ${imei ? `
-        <button type="button" class="btn-historial-imei" data-imei="${escaparHtml(imei)}">Ver historial de correos ▾</button>
-        <div class="historial-imei-panel" data-imei="${escaparHtml(imei)}" hidden></div>
-      ` : ""}
-    </div>`;
+      <div class="eq-historial">
+        <button type="button" class="btn-historial-imei" data-imei="${h(imei)}">Ver historial de correos ▾</button>
+        <div class="historial-imei-panel" data-imei="${h(imei)}" hidden></div>
+      </div>` : ""}
+    </article>`;
 }
 
 // ----------------------------------------------------------
@@ -1918,6 +2094,13 @@ el.tablaModelos.addEventListener("click", (evento) => {
 el.resultadoImei.addEventListener("click", (evento) => {
   const boton = evento.target.closest(".btn-historial-imei");
   if (boton) alternarHistorialImei(boton);
+  const copiar = evento.target.closest(".eq-copiar");
+  if (copiar && navigator.clipboard) {
+    navigator.clipboard.writeText(copiar.dataset.copiar).then(() => {
+      copiar.textContent = "✓";
+      setTimeout(() => (copiar.textContent = "⧉"), 1200);
+    }).catch(() => {});
+  }
 });
 el.tablaModelos.addEventListener("keydown", (evento) => {
   const fila = evento.target.closest(".fila-modelo");
