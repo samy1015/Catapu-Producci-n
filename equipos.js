@@ -335,10 +335,11 @@
   });
 
   // ----------------------------------------------------------
-  // Sincronizar 2025/2026 con la base de datos (solo administrador)
+  // Sincronizar Excel -> base de datos (solo administrador)
   // ----------------------------------------------------------
-  // De a una hoja por llamada (cada una son ~11 mil filas). Se puede
-  // repetir: solo copia lo que cambió.
+  // De a una hoja por llamada (2025, 2026 y REPARADOS tienen ~11 mil
+  // filas cada una). Se puede repetir: solo copia lo que cambió.
+  const HOJAS_A_SINCRONIZAR = ["2025", "2026", "EQUI. POR TEC.", "REPARADOS", "DEVOLUCIONES", "MUERTOS", "PIEZA", "REPARACION"];
   const btnSincronizar = document.getElementById("eq-btn-sincronizar");
   const syncStatus = document.getElementById("eq-sync-status");
   if (btnSincronizar && syncStatus) {
@@ -348,14 +349,15 @@
       syncStatus.classList.remove("is-error");
       const partes = [];
       try {
-        for (const hoja of ["2025", "2026"]) {
-          syncStatus.textContent = `Copiando ${hoja} a la base de datos…`;
-          const datos = await llamarExcel({}, { accion: "sincronizarAnuales", hoja });
+        for (const hoja of HOJAS_A_SINCRONIZAR) {
+          syncStatus.textContent = `Copiando ${hoja} a la base de datos… ${partes.length ? "(" + partes.join(" · ") + ")" : ""}`;
+          const datos = await llamarExcel({}, { accion: "sincronizarExcel", hoja });
           const r = datos.hojas?.[hoja];
-          if (r) partes.push(`${hoja}: ${r.filas} filas (${r.copiadas} copiadas, ${r.borradas} borradas)`);
+          if (r) partes.push(`${hoja}: ${r.filas} filas (${r.copiadas} copiadas${r.borradas ? `, ${r.borradas} borradas` : ""})`);
         }
         syncStatus.textContent = `Listo. ${partes.join(" · ")}.`;
-        // La vista ya puede leer 2025/2026 de la base de datos.
+        // La vista ya puede leer todo de la base de datos.
+        cargarGrupo("chicas", { forzar: true });
         ANUALES.forEach((hoja) => cargarGrupo(hoja, { forzar: true }));
       } catch (error) {
         console.error(error);

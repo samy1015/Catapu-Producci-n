@@ -37,9 +37,9 @@
 //        -> las tablas de DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (texto tal
 //           como se ve), leídas en paralelo. Si el archivo no cambió desde
 //           `etag`, solo {sinCambios:true} (para el "en vivo").
-//   POST {accion:"sincronizarAnuales", hoja?} -> copia "2025"/"2026" del Excel a la tabla
-//        "equipos" (solo la cuenta administradora; ver supabase/equipos.sql). Además se
-//        sincroniza sola "por detrás" cuando el dashboard lee (máx. una vez por minuto).
+//   POST {accion:"sincronizarExcel", hoja?} -> copia esa hoja (o todas) del Excel a su tabla
+//        (solo la cuenta administradora; ver supabase/equipos.sql y hojas.sql). Las hojas
+//        ya migradas se sincronizan solas "por detrás" cuando el dashboard lee (máx. 1/min).
 //   ?accion=recorrido&imeis=IMEI[,IMEI2] -> movimientos de ese equipo en EQUI. POR TEC.,
 //        REPARADOS, DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (para la tarjeta del IMEI)
 //   POST {accion:"registrarDevoluciones", items:[{imei, modelo, observacion}]}
@@ -126,10 +126,11 @@ entorno.serve(async (req: Request) => {
     if (accion === "diagnostico") resultado = await diagnostico();
     else if (accion === "registrarEntregas") resultado = await registrarEntregas(cuerpo);
     else if (accion === "registrarPulidos") resultado = await registrarPulidos(cuerpo);
-    else if (accion === "sincronizarAnuales") {
+    else if (accion === "sincronizarExcel" || accion === "sincronizarAnuales") {
       if (correoDelToken(req) !== CORREO_ADMIN) return responder({ error: "Solo la cuenta administradora puede sincronizar." }, 403);
-      const hojas = HOJAS_ANUALES_BD.filter((h) => !cuerpo.hoja || h === String(cuerpo.hoja));
-      resultado = await sincronizarAnuales(hojas, { forzar: true });
+      const hoja = String(cuerpo.hoja || "");
+      if (hoja && !HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
+      resultado = await sincronizarExcel(hoja ? [hoja] : HOJAS_BD_ORDEN, { forzar: true });
     }
     else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""), String(p.hojas || ""));
     else if (accion === "recorrido") resultado = await recorrido(String(p.imeis || ""));
@@ -560,7 +561,7 @@ const HOJAS_RESUMEN = ["2025", "2026"];
 
 async function resumen() {
   // Migrado a la base de datos: se lee de ahí (y se revisa el Excel por detrás).
-  if (await estadoBD()) {
+  if (await migradas(...HOJAS_ANUALES_BD)) {
     sincronizarEnSegundoPlano();
     return resumenDesdeBD();
   }
@@ -625,7 +626,7 @@ const HOJAS_BUSQUEDA_IMEI = ["2026", "2025"];
 async function buscarPorImei(textoBuscado: string) {
   const buscado = String(textoBuscado).replace(/\s+/g, "");
   if (buscado.length < 4) return { total: 0, filas: [] };
-  if (await estadoBD()) {
+  if (await migradas(...HOJAS_ANUALES_BD)) {
     sincronizarEnSegundoPlano();
     return buscarPorImeiEnBD(buscado);
   }
@@ -701,6 +702,10 @@ async function cabeceraEntregas(libro: string) {
 }
 
 async function entregas() {
+  if (await migradas(HOJA_ENTREGAS)) {
+    sincronizarEnSegundoPlano();
+    return entregasDesdeBD();
+  }
   const inicio = Date.now();
   const libro = await rutaLibro();
   const { filaCabecera, cabecera, ultimaFila } = await cabeceraEntregas(libro);
@@ -817,6 +822,8 @@ async function escribirFilasNuevas(
 ) {
   const filaFin = filaInicio + valores.length - 1;
   await escribirRango(libro, hoja, `A${filaInicio}:${letraColumna(ancho)}${filaFin}`, valores, formatos);
+  // También en la base de datos (si esa hoja ya está migrada).
+  await reflejarEnBD(hoja, new Map(valores.map((v, i) => [filaInicio + i, v])), 0).catch(avisarFalloReflejo);
 }
 
 async function cerrarEquipos(libro: string, items: ItemCierre[]) {
@@ -1097,8 +1104,8 @@ async function escribirFilasSueltas(
       valores, formatosBloque,
     );
   }
-  // 2025 / 2026 también en la base de datos (si ya está migrada).
-  await reflejarEnBD(hoja, cambios, colMin).catch((err) => console.warn("No se reflejó en la base de datos:", (err as Error).message));
+  // También en la base de datos (si esa hoja ya está migrada).
+  await reflejarEnBD(hoja, cambios, colMin).catch(avisarFalloReflejo);
 }
 
 // ------------------------------------------------------------
@@ -1262,6 +1269,11 @@ async function agregarATabla(
       body: { numberFormat: nuevas.map(() => formatoFila) },
     });
   }
+  // También en la base de datos (si esa hoja ya está migrada).
+  const escritas = new Map<number, Celda[]>();
+  reusadas.forEach((v, i) => escritas.set(filaPrimeraLibre + i, v));
+  nuevas.forEach((v, i) => escritas.set(filaFin + 1 + i, v));
+  await reflejarEnBD(hoja, escritas, colInicio - 1).catch(avisarFalloReflejo);
   return cantidad;
 }
 
@@ -1348,6 +1360,10 @@ async function anotarReparaciones(
 }
 
 async function reparaciones(desde: string, hasta: string) {
+  if (await migradas(HOJA_REPARADOS)) {
+    sincronizarEnSegundoPlano();
+    return reparacionesDesdeBD(desde, hasta);
+  }
   const inicio = Date.now();
   const libro = await rutaLibro();
   const { cabecera, ultimaFila } = await cabeceraReparados(libro);
@@ -1392,15 +1408,15 @@ async function hojasEquipos(etagCliente: string, hojasPedidas: string) {
     : HOJAS_EQUIPOS;
   if (!nombres.length) throw new Error(`Pestaña no permitida: "${hojasPedidas}".`);
 
-  // 2025 / 2026 ya migradas: de la tabla. La "versión" es la de los datos
-  // de la tabla (cambia cuando la sincronización copia algo nuevo).
-  const estado = nombres.every((h) => HOJAS_ANUALES_BD.includes(h)) ? await estadoBD() : null;
+  // Hojas ya migradas: de la base de datos. La "versión" es la de los
+  // datos de la base (cambia cuando la sincronización copia algo nuevo).
+  const estado = await migradas(...nombres);
   if (estado) {
     sincronizarEnSegundoPlano();
     const etag = `bd-${estado.version}`;
     if (etag === etagCliente) return { sinCambios: true, etag };
     const hojas: Record<string, unknown> = {};
-    await Promise.all(nombres.map(async (h) => (hojas[h] = await hojaAnualDesdeBD(h, estado))));
+    await Promise.all(nombres.map(async (h) => (hojas[h] = await hojaComoTextoDesdeBD(h, estado))));
     return { etag, hojas, generado: new Date().toISOString(), origen: "bd" };
   }
 
@@ -1529,7 +1545,6 @@ async function leerHojaEntera(libro: string, hoja: string) {
 async function recorrido(imeisTexto: string) {
   const imeis = [...new Set(imeisTexto.split(",").map((v) => v.replace(/\D/g, "")).filter((v) => v.length >= 6))];
   if (!imeis.length) throw new Error("Falta el IMEI.");
-  const libro = await rutaLibro();
 
   // Cada hoja: cómo convertir una fila suya en movimiento(s).
   const fuentes: [string, (dato: (...n: string[]) => Celda, fecha: (...n: string[]) => string) => Movimiento[]][] = [
@@ -1573,9 +1588,21 @@ async function recorrido(imeisTexto: string) {
   ];
 
   const errores: string[] = [];
+  const estado = await estadoBD();
+  const enBD = hojasMigradas(estado);
+  if (enBD.length) sincronizarEnSegundoPlano();
   const porHoja = await Promise.all(fuentes.map(async ([hoja, convertir]) => {
     try {
-      const { cabecera, filas } = await leerHojaEntera(libro, hoja);
+      // Hoja ya migrada: se pide a la base de datos solo lo de este IMEI.
+      if (enBD.includes(hoja)) {
+        const movimientos: Movimiento[] = [];
+        for (const celdas of await filasPorImeiDesdeBD(hoja, imeis)) {
+          const dato = lectorCeldas(celdas);
+          movimientos.push(...convertir(dato, (...nombres) => serialAFecha(dato(...nombres)) || ""));
+        }
+        return movimientos;
+      }
+      const { cabecera, filas } = await leerHojaEntera(await rutaLibro(), hoja);
       const columnasImei = cabecera.map((n, i) => (n === "IMEI" || n === "IMEI 2" ? i : -1)).filter((i) => i !== -1);
       const movimientos: Movimiento[] = [];
       for (const fila of filas) {
@@ -1602,19 +1629,24 @@ async function recorrido(imeisTexto: string) {
 }
 
 // ------------------------------------------------------------
-// Base de datos — Parte 1 de la migración: hojas "2025" y "2026"
+// Base de datos (migración de PRODUCCION.xlsx por partes)
 // ------------------------------------------------------------
-// Tabla "equipos" (ver supabase/equipos.sql): una fila por fila del
-// Excel (hoja + número de fila). Mientras el Excel se siga llenando a
-// mano, el Excel manda: sincronizarAnuales copia aquí lo que cambió.
-// El dashboard lee de aquí (resumen, buscador de IMEI, Equipos > 2025 /
-// 2026); si la tabla todavía no existe o no se hizo la carga inicial,
-// sigue leyendo del Excel como antes.
-const HOJAS_ANUALES_BD = ["2025", "2026"];
+// Parte 1: "2025" y "2026" -> tabla equipos (supabase/equipos.sql).
+// Parte 2: EQUI. POR TEC., REPARADOS, DEVOLUCIONES, MUERTOS, PIEZA y
+// REPARACION -> una tabla cada una (supabase/hojas.sql).
+// Cada fila de la tabla es una fila del Excel (hoja + número de fila).
+// Mientras el Excel se siga llenando a mano, el Excel manda:
+// sincronizarExcel copia aquí lo que cambió. El dashboard lee de aquí
+// cada hoja ya migrada (las que tienen encabezados guardados en
+// sync_estado.columnas); las que no, siguen leyéndose del Excel.
 const CORREO_ADMIN = "s.bazalarez@catapu.com";
+const HOJAS_ANUALES_BD = ["2025", "2026"];
 
-// Encabezado del Excel -> [columna de la tabla, tipo].
-const CAMPOS_BD: Record<string, [string, "texto" | "fecha" | "numero"]> = {
+type TipoCampo = "texto" | "fecha" | "numero" | "hora";
+type Campos = Record<string, [string, TipoCampo]>;
+
+// Encabezado del Excel (normalizado) -> [columna de la tabla, tipo].
+const CAMPOS_ANUALES: Campos = {
   "FECHA": ["fecha", "fecha"], "MODELO": ["modelo", "texto"], "CAPACIDAD": ["capacidad", "texto"],
   "IMEI": ["imei", "texto"], "IMEI 2": ["imei2", "texto"], "% BATERIA": ["bateria_pct", "numero"],
   "CICLOS": ["ciclos", "texto"], "GRADO": ["grado", "texto"], "COLOR": ["color", "texto"],
@@ -1626,7 +1658,59 @@ const CAMPOS_BD: Record<string, [string, "texto" | "fecha" | "numero"]> = {
   "OBSERVACIONES": ["observaciones", "texto"], "LOTE": ["lote", "texto"], "CATEGORIZO": ["categorizo", "texto"],
   "PIEZA CAMBIADA (ORIGINAL)": ["pieza_cambiada", "texto"], "GRADO ORIGEN": ["grado_origen", "texto"],
 };
-const COLUMNAS_TABLA_BD = [...new Set(Object.values(CAMPOS_BD).map(([c]) => c))];
+
+// Hoja del Excel -> tabla y columnas. `soloConDatos`: se saltan las filas
+// sin FECHA ni IMEI (filas preparadas con N° o fórmulas, sin equipo).
+const HOJAS_BD: Record<string, { tabla: string; campos: Campos; soloConDatos?: boolean }> = {
+  "2025": { tabla: "equipos", campos: CAMPOS_ANUALES },
+  "2026": { tabla: "equipos", campos: CAMPOS_ANUALES },
+  [HOJA_ENTREGAS]: {
+    tabla: "entregas", soloConDatos: true,
+    campos: {
+      "FECHA": ["fecha", "fecha"], "HORA": ["hora", "hora"], "ORIGEN": ["origen", "texto"], "IMEI": ["imei", "texto"],
+      "MENSAJE": ["mensaje", "texto"], "TECNICO": ["tecnico", "texto"], "FECHA C.": ["fecha_cierre", "fecha"],
+      "HORA C.": ["hora_cierre", "hora"], "DESTINO": ["destino", "texto"], "DIAS": ["dias", "texto"], "ESTADO": ["estado", "texto"],
+    },
+  },
+  [HOJA_REPARADOS]: {
+    tabla: "reparados", soloConDatos: true,
+    campos: {
+      "FECHA DE REPARACION": ["fecha_reparacion", "fecha"], "MODELO": ["modelo", "texto"], "IMEI": ["imei", "texto"],
+      "FALLA": ["falla", "texto"], "CATEGORIA": ["categoria", "texto"], "TECNICO": ["tecnico", "texto"],
+    },
+  },
+  [HOJA_DEVOLUCIONES]: {
+    tabla: "devoluciones", soloConDatos: true,
+    campos: {
+      "FECHA": ["fecha", "fecha"], "MODELO": ["modelo", "texto"], "IMEI": ["imei", "texto"],
+      "OBSERVACION": ["observacion", "texto"], "OBSERVACIONES": ["observacion", "texto"], "OBERVACION": ["observacion", "texto"],
+      "RESPONSABLE": ["responsable", "texto"], "REPONSABLE": ["responsable", "texto"],
+    },
+  },
+  [HOJA_MUERTOS]: {
+    tabla: "muertos", soloConDatos: true,
+    campos: {
+      "FECHA": ["fecha", "fecha"], "MODELO": ["modelo", "texto"], "IMEI": ["imei", "texto"], "MOTIVO": ["motivo", "texto"],
+    },
+  },
+  [HOJA_PIEZA]: {
+    tabla: "piezas", soloConDatos: true,
+    campos: {
+      "N°": ["numero", "texto"], "Nº": ["numero", "texto"], "FECHA": ["fecha", "fecha"], "IMEI": ["imei", "texto"],
+      "MODELO": ["modelo", "texto"], "OBSERVACION": ["observacion", "texto"], "OBERVACION": ["observacion", "texto"],
+      "OBSERVACIONES": ["observacion", "texto"], "LOTE": ["lote", "texto"], "RESPONSABLE": ["responsable", "texto"],
+      "DIAS EN PIEZAS": ["dias", "texto"],
+    },
+  },
+  [HOJA_REPARACION]: {
+    tabla: "reparacion", soloConDatos: true,
+    campos: {
+      "N°": ["numero", "texto"], "Nº": ["numero", "texto"], "FECHA": ["fecha", "fecha"], "MODELO": ["modelo", "texto"],
+      "IMEI": ["imei", "texto"], "FALLA": ["falla", "texto"], "RESPONSABLE": ["responsable", "texto"], "DIAS": ["dias", "texto"],
+    },
+  },
+};
+const HOJAS_BD_ORDEN = Object.keys(HOJAS_BD);
 
 // Supabase REST con la clave service_role. Con prefer "count=exact"
 // devuelve {datos, total}.
@@ -1652,18 +1736,33 @@ async function bd(ruta: string, opciones: { method?: string; body?: unknown; pre
   return datos;
 }
 
-// Estado de la sincronización, o null si la migración no está lista
-// (tabla inexistente o sin carga inicial): entonces se usa el Excel.
-async function estadoBD(): Promise<any | null> {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return null;
-  try {
-    const filas = await bd("sync_estado?clave=eq.anuales&select=*");
-    const estado = filas?.[0];
-    return estado && estado.sincronizado ? estado : null;
-  } catch (err) {
-    console.warn("Sin base de datos de equipos:", (err as Error).message);
-    return null;
+// Estado de la sincronización (fila "anuales" de sync_estado: guarda
+// todas las hojas, no solo las de los años), o null si no hay nada
+// migrado todavía. Se pide una vez por llamada a la función.
+let estadoBDPromesa: Promise<any | null> | null = null;
+function estadoBD(): Promise<any | null> {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return Promise.resolve(null);
+  if (!estadoBDPromesa) {
+    estadoBDPromesa = bd("sync_estado?clave=eq.anuales&select=*")
+      .then((filas) => (filas?.[0]?.sincronizado ? filas[0] : null))
+      .catch((err) => {
+        console.warn("Sin base de datos:", (err as Error).message);
+        return null;
+      });
+    // Se vuelve a pedir en la próxima llamada a la función.
+    setTimeout(() => (estadoBDPromesa = null), 2000);
   }
+  return estadoBDPromesa;
+}
+
+function hojasMigradas(estado: any): string[] {
+  return HOJAS_BD_ORDEN.filter((h) => Array.isArray(estado?.columnas?.[h]));
+}
+
+// ¿Estas hojas ya se leen de la base de datos? Devuelve el estado o null.
+async function migradas(...hojas: string[]) {
+  const estado = await estadoBD();
+  return estado && hojas.every((h) => hojasMigradas(estado).includes(h)) ? estado : null;
 }
 
 // Huella corta (FNV-1a) de una fila: si no cambió, no se vuelve a copiar.
@@ -1685,38 +1784,54 @@ function numeroCelda(v: Celda): number | null {
   return t.includes("%") ? n / 100 : n;
 }
 
-// Fila del Excel (valores desde la columna A) -> registro de la tabla.
+const normalizarEncabezado = (v: Celda) => normalizarCabecera(v).replace(/\s+/g, " ");
+
+// Fila del Excel (valores desde la columna A) -> registro de la tabla, o
+// null si es una fila sin equipo (ver soloConDatos).
 function filaABD(hoja: string, fila: number, cabecera: string[], valores: Celda[]) {
+  const config = HOJAS_BD[hoja];
   const registro: Record<string, unknown> = { hoja, fila };
-  for (const c of COLUMNAS_TABLA_BD) registro[c] = null;
+  for (const [columna] of Object.values(config.campos)) registro[columna] = null;
   const celdas: Record<string, Celda> = {};
   cabecera.forEach((nombre, i) => {
     const v = valores[i] ?? null;
     if (!nombre || v === null || v === "") return;
     celdas[nombre] = v;
-    const campo = CAMPOS_BD[normalizarCabecera(nombre).replace(/\s+/g, " ")];
+    const campo = config.campos[normalizarEncabezado(nombre)];
     if (!campo) return;
     const [columna, tipo] = campo;
-    registro[columna] = tipo === "fecha" ? serialAFecha(v) || null : tipo === "numero" ? numeroCelda(v) : texto(v) || null;
+    registro[columna] =
+      tipo === "fecha" ? serialAFecha(v) || null
+      : tipo === "numero" ? numeroCelda(v)
+      : tipo === "hora" ? serialAHora(v) || null
+      : texto(v) || null;
   });
+  if (config.soloConDatos && !registro.imei && !Object.entries(config.campos).some(([, [c, t]]) => t === "fecha" && registro[c])) {
+    return null;
+  }
   registro.celdas = celdas;
   registro.hash = huella(JSON.stringify(valores));
   registro.actualizado = new Date().toISOString();
   return registro;
 }
 
-// Hoja completa del Excel -> encabezados (alineados desde la columna A) y registros.
-async function leerAnualParaBD(libro: string, hoja: string) {
+// Hoja completa del Excel -> encabezados (alineados desde la columna A) y
+// registros. La fila de encabezados es la primera (de las 6 primeras)
+// que tiene "IMEI".
+async function leerHojaParaBD(libro: string, hoja: string) {
   const r = await graph(`${rutaHoja(libro, hoja)}/usedRange(valuesOnly=true)?$select=address,values`);
   const m = String(r.address).match(/!\$?([A-Z]+)\$?(\d+)/);
   const colInicio = m ? numeroColumna(m[1]) : 1, filaInicio = m ? Number(m[2]) : 1;
-  const relleno = new Array(colInicio - 1).fill(null);
-  const [cabeceraCruda = [], ...resto] = (r.values || []) as Celda[][];
-  const cabecera = [...relleno.map(() => ""), ...cabeceraCruda.map((c) => texto(c))];
+  const relleno: Celda[] = new Array(colInicio - 1).fill(null);
+  const valores = (r.values || []) as Celda[][];
+  const iCabecera = valores.slice(0, 6).findIndex((f) => f.some((c) => normalizarEncabezado(c) === "IMEI"));
+  if (iCabecera === -1) throw new Error(`No se encontró la fila de encabezados (con IMEI) en "${hoja}".`);
+  const cabecera = [...relleno.map(() => ""), ...valores[iCabecera].map((c) => texto(c))];
   const registros = [];
-  for (let i = 0; i < resto.length; i++) {
-    if (!resto[i].some((v) => texto(v) !== "")) continue;
-    registros.push(filaABD(hoja, filaInicio + 1 + i, cabecera, [...relleno, ...resto[i]]));
+  for (let i = iCabecera + 1; i < valores.length; i++) {
+    if (!valores[i].some((v) => texto(v) !== "")) continue;
+    const registro = filaABD(hoja, filaInicio + i, cabecera, [...relleno, ...valores[i]]);
+    if (registro) registros.push(registro);
   }
   return { cabecera, registros };
 }
@@ -1734,10 +1849,10 @@ async function enTandas<T>(tareas: (() => Promise<T>)[], limite = 4) {
   return resultados;
 }
 
-// Copia del Excel a la tabla solo las filas que cambiaron y borra las que
-// ya no están. `hojas`: cuáles (la carga inicial va de a una, para no
-// pasarse del tiempo de CPU de la función).
-async function sincronizarAnuales(hojas = HOJAS_ANUALES_BD, { forzar = false } = {}) {
+// Copia del Excel a la base de datos solo las filas que cambiaron y borra
+// las que ya no están. `hojas`: cuáles (null = todas las ya migradas). La
+// carga inicial va de a una hoja (para no pasarse del tiempo de CPU).
+async function sincronizarExcel(hojas: string[] | null = null, { forzar = false } = {}) {
   const inicio = Date.now();
   const libro = await rutaLibro();
   const [item, filasEstado] = await Promise.all([
@@ -1745,20 +1860,25 @@ async function sincronizarAnuales(hojas = HOJAS_ANUALES_BD, { forzar = false } =
     bd("sync_estado?clave=eq.anuales&select=*"),
   ]);
   const anterior = filasEstado?.[0] || null;
+  const yaMigradas = hojasMigradas(anterior);
+  const objetivo = hojas ?? yaMigradas;
   const etag = String(item.eTag || "");
-  const completa = HOJAS_ANUALES_BD.every((h) => hojas.includes(h));
+  // Solo se da por copiada esta versión del Excel si se revisaron todas las migradas.
+  const completa = yaMigradas.every((h) => objetivo.includes(h));
   if (!forzar && completa && anterior?.etag && anterior.etag === etag) {
     return { ok: true, sinCambios: true, ms: Date.now() - inicio };
   }
 
   const columnas = { ...(anterior?.columnas || {}) };
   const resumen: Record<string, { filas: number; copiadas: number; borradas: number }> = {};
-  const lecturas = await Promise.all(hojas.map((h) => leerAnualParaBD(libro, h)));
-  for (let k = 0; k < hojas.length; k++) {
-    const hoja = hojas[k];
+  const lecturas = await Promise.all(objetivo.map((h) => leerHojaParaBD(libro, h)));
+  for (let k = 0; k < objetivo.length; k++) {
+    const hoja = objetivo[k];
+    const { tabla } = HOJAS_BD[hoja];
     const { cabecera, registros } = lecturas[k];
     columnas[hoja] = cabecera;
-    const hashes: Record<string, string> = (await bd("rpc/equipos_hashes", { method: "POST", body: { p_hoja: hoja } })) || {};
+    const hashes: Record<string, string> =
+      (await bd("rpc/hashes_hoja", { method: "POST", body: { p_tabla: tabla, p_hoja: hoja } })) || {};
     const cambiadas = registros.filter((r) => hashes[String(r.fila)] !== r.hash);
     const presentes = new Set(registros.map((r) => String(r.fila)));
     const sobran = Object.keys(hashes).filter((f) => !presentes.has(f));
@@ -1766,11 +1886,11 @@ async function sincronizarAnuales(hojas = HOJAS_ANUALES_BD, { forzar = false } =
     const tandas = [];
     for (let i = 0; i < cambiadas.length; i += 500) {
       const tanda = cambiadas.slice(i, i + 500);
-      tandas.push(() => bd("equipos?on_conflict=hoja,fila", { method: "POST", body: tanda, prefer: "resolution=merge-duplicates,return=minimal" }));
+      tandas.push(() => bd(`${tabla}?on_conflict=hoja,fila`, { method: "POST", body: tanda, prefer: "resolution=merge-duplicates,return=minimal" }));
     }
     for (let i = 0; i < sobran.length; i += 300) {
       const tanda = sobran.slice(i, i + 300);
-      tandas.push(() => bd(`equipos?hoja=eq.${encodeURIComponent(hoja)}&fila=in.(${tanda.join(",")})`, { method: "DELETE" }));
+      tandas.push(() => bd(`${tabla}?hoja=eq.${encodeURIComponent(hoja)}&fila=in.(${tanda.join(",")})`, { method: "DELETE" }));
     }
     await enTandas(tandas);
     resumen[hoja] = { filas: registros.length, copiadas: cambiadas.length, borradas: sobran.length };
@@ -1782,7 +1902,6 @@ async function sincronizarAnuales(hojas = HOJAS_ANUALES_BD, { forzar = false } =
     prefer: "resolution=merge-duplicates,return=minimal",
     body: {
       clave: "anuales",
-      // Solo se da por copiada esta versión del Excel si se revisaron las dos hojas.
       etag: completa ? etag : null,
       columnas,
       version: huboCambios || !anterior ? Date.now() : anterior.version,
@@ -1795,7 +1914,8 @@ async function sincronizarAnuales(hojas = HOJAS_ANUALES_BD, { forzar = false } =
 }
 
 // Al leer del dashboard: si nadie revisó el Excel en el último minuto, se
-// revisa "por detrás" (la respuesta no espera). Solo una a la vez.
+// revisa "por detrás" (la respuesta no espera). Solo una a la vez, y no
+// justo después de que el dashboard escribió (ver reflejarEnBD).
 function sincronizarEnSegundoPlano() {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return;
   const tarea = (async () => {
@@ -1812,35 +1932,66 @@ function sincronizarEnSegundoPlano() {
     );
     if (!tomado?.length) return;
     try {
-      await sincronizarAnuales();
+      await sincronizarExcel();
     } finally {
       await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { bloqueado_hasta: null } }).catch(() => {});
     }
-  })().catch((err) => console.warn("Sincronización 2025/2026:", (err as Error).message));
+  })().catch((err) => console.warn("Sincronización Excel -> BD:", (err as Error).message));
   (globalThis as any).EdgeRuntime?.waitUntil?.(tarea);
 }
 
-// Lo que el dashboard escribe en "2025"/"2026" (escribirFilasSueltas) se
-// refleja en la tabla al toque. El hash queda vacío para que la próxima
-// sincronización vuelva a copiar la fila tal cual quedó en el Excel.
+// Lo que el dashboard escribe en el Excel se refleja en la tabla al toque
+// (cambios: fila de Excel -> valores desde la columna colMin+1; null = no
+// tocar; las fórmulas no se copian, llegan con la próxima sincronización).
+// El hash queda vacío para que la próxima sincronización vuelva a copiar
+// la fila tal cual quedó en el Excel. Esa sincronización se aguanta 45 s:
+// justo después de escribir, Excel a veces devuelve todavía lo anterior.
 async function reflejarEnBD(hoja: string, cambios: Map<number, Celda[]>, colMin: number) {
-  if (!HOJAS_ANUALES_BD.includes(hoja)) return;
-  const estado = await estadoBD();
+  const config = HOJAS_BD[hoja];
+  if (!config || !cambios.size) return;
+  const estado = await migradas(hoja);
   const cabecera: string[] | undefined = estado?.columnas?.[hoja];
   if (!cabecera) return;
   const filas = [...cambios.keys()];
   const actuales: { fila: number; celdas: Record<string, Celda> }[] =
-    (await bd(`equipos?hoja=eq.${encodeURIComponent(hoja)}&fila=in.(${filas.join(",")})&select=fila,celdas`)) || [];
-  const registros = actuales.map(({ fila, celdas }) => {
+    (await bd(`${config.tabla}?hoja=eq.${encodeURIComponent(hoja)}&fila=in.(${filas.join(",")})&select=fila,celdas`)) || [];
+  const porFila = new Map(actuales.map((a) => [a.fila, a.celdas]));
+  const registros = [];
+  for (const fila of filas) {
+    const celdas = porFila.get(fila) || {};
     const valores: Celda[] = cabecera.map((n) => (n ? celdas[n] ?? null : null));
     (cambios.get(fila) || []).forEach((v, j) => {
-      if (v !== null) valores[colMin + j] = v;
+      if (v === null || (typeof v === "string" && v.startsWith("="))) return;
+      valores[colMin + j] = v;
     });
-    return { ...filaABD(hoja, fila, cabecera, valores), hash: "" };
+    const registro = filaABD(hoja, fila, cabecera, valores);
+    if (registro) registros.push({ ...registro, hash: "" });
+  }
+  if (registros.length) {
+    await bd(`${config.tabla}?on_conflict=hoja,fila`, { method: "POST", body: registros, prefer: "resolution=merge-duplicates,return=minimal" });
+  }
+  await bd("sync_estado?clave=eq.anuales", {
+    method: "PATCH",
+    body: { version: Date.now(), etag: null, bloqueado_hasta: new Date(Date.now() + 45_000).toISOString() },
   });
-  if (!registros.length) return;
-  await bd("equipos?on_conflict=hoja,fila", { method: "POST", body: registros, prefer: "resolution=merge-duplicates,return=minimal" });
-  await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { version: Date.now() } });
+}
+
+function avisarFalloReflejo(err: unknown) {
+  console.warn("No se reflejó en la base de datos:", (err as Error)?.message || err);
+}
+
+// Una hoja migrada, fila por fila (celdas = {encabezado: valor}).
+async function celdasDeHoja(hoja: string): Promise<Record<string, Celda>[]> {
+  return (await bd("rpc/celdas_hoja", { method: "POST", body: { p_tabla: HOJAS_BD[hoja].tabla, p_hoja: hoja } })) || [];
+}
+
+// celdas -> búsqueda por encabezado normalizado ("HORA " = "HORA").
+function lectorCeldas(celdas: Record<string, Celda>) {
+  const porNombre = new Map(Object.entries(celdas || {}).map(([k, v]) => [normalizarEncabezado(k), v]));
+  return (...nombres: string[]) => {
+    for (const n of nombres) if (porNombre.has(n)) return porNombre.get(n)!;
+    return null;
+  };
 }
 
 // ---- Lecturas desde la tabla (mismas respuestas que las del Excel) ----
@@ -1869,32 +2020,82 @@ async function buscarPorImeiEnBD(buscado: string) {
       `&order=hoja.desc,fila.asc&limit=${MAX_RESULTADOS_IMEI}`,
     { prefer: "count=exact" },
   );
-  const datos = (r?.datos ?? r ?? []) as { hoja: string; celdas: Record<string, Celda> }[];
+  const datos = (r?.datos ?? []) as { hoja: string; celdas: Record<string, Celda> }[];
   return { total: r?.total ?? datos.length, filas: datos.map((d) => celdasAObjeto(d.hoja, d.celdas)) };
 }
 
-// Equipos > 2025 / 2026: mismo formato que leerHojaAnual.
-async function hojaAnualDesdeBD(hoja: string, estado: any) {
+// Equipos > cualquier hoja: encabezados y filas como texto (fechas
+// dd/mm/aaaa, horas HH:MM, % BATERIA "93%").
+async function hojaComoTextoDesdeBD(hoja: string, estado: any) {
   const cabecera: string[] = estado.columnas?.[hoja] || [];
   const desde = cabecera.findIndex((c) => c !== "");
   const columnas = desde === -1 ? [] : cabecera.slice(desde);
-  const filasCeldas = ((await bd("rpc/equipos_hoja", { method: "POST", body: { p_hoja: hoja } })) || []) as Record<string, Celda>[];
+  const campos = HOJAS_BD[hoja].campos;
   const tipos = columnas.map((c) => {
-    const n = normalizarCabecera(c);
-    return n.startsWith("FECHA") ? "fecha" : n === "% BATERIA" ? "porcentaje" : "";
+    const n = normalizarEncabezado(c);
+    if (n.startsWith("FECHA") || campos[n]?.[1] === "fecha") return "fecha";
+    if (campos[n]?.[1] === "hora") return "hora";
+    return n === "% BATERIA" ? "porcentaje" : "";
   });
-  const filas = filasCeldas.map((celdas) =>
+  const filas = (await celdasDeHoja(hoja)).map((celdas) =>
     columnas.map((c, i) => {
       const v = c ? celdas[c] ?? null : null;
       if (tipos[i] === "fecha") {
         const iso = serialAFecha(v);
         return iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : texto(v);
       }
+      if (tipos[i] === "hora") return serialAHora(v);
       if (tipos[i] === "porcentaje" && typeof v === "number") return `${Math.round(v <= 1 ? v * 100 : v)}%`;
       return texto(v);
     })
   );
   return { columnas, filas };
+}
+
+// "EQUI. POR TEC." desde la tabla (misma forma que entregas()).
+async function entregasDesdeBD() {
+  const inicio = Date.now();
+  const nombres = [...ENTREGAS_COLUMNAS, "DESTINO"];
+  const filas: string[][] = [];
+  for (const celdas of await celdasDeHoja(HOJA_ENTREGAS)) {
+    const dato = lectorCeldas(celdas);
+    const fila = nombres.map((nombre) => {
+      const v = dato(nombre);
+      if (ENTREGAS_FECHA.includes(nombre)) return serialAFecha(v) || texto(v);
+      if (ENTREGAS_HORA.includes(nombre)) return serialAHora(v);
+      return texto(v);
+    });
+    if (fila.some((c) => c !== "")) filas.push(fila);
+  }
+  return { columnas: nombres, filas, generado: new Date().toISOString(), origen: "bd", ms: { total: Date.now() - inicio } };
+}
+
+// "REPARADOS" desde la tabla (misma forma que reparaciones()).
+async function reparacionesDesdeBD(desde: string, hasta: string) {
+  const inicio = Date.now();
+  const filas: string[][] = [];
+  for (const celdas of await celdasDeHoja(HOJA_REPARADOS)) {
+    const dato = lectorCeldas(celdas);
+    const fila = REPARADOS_COLUMNAS.map(([n], j) => (j === 0 ? serialAFecha(dato(n)) : texto(dato(n))));
+    if (!fila.some((c) => c !== "")) continue;
+    if (desde || hasta) {
+      const fecha = fila[0];
+      if (!fecha || (desde && fecha < desde) || (hasta && fecha > hasta)) continue;
+    }
+    filas.push(fila);
+  }
+  return {
+    columnas: REPARADOS_COLUMNAS.map(([, alias]) => alias), filas,
+    generado: new Date().toISOString(), origen: "bd", ms: { total: Date.now() - inicio },
+  };
+}
+
+// Filas de una hoja migrada con alguno de estos IMEI (para el recorrido).
+async function filasPorImeiDesdeBD(hoja: string, imeis: string[]) {
+  const lista = imeis.map((i) => `"${i}"`).join(",");
+  const filas: { celdas: Record<string, Celda> }[] =
+    (await bd(`${HOJAS_BD[hoja].tabla}?hoja=eq.${encodeURIComponent(hoja)}&imei=in.(${lista})&select=celdas&order=fila`)) || [];
+  return filas.map((f) => f.celdas);
 }
 
 // Correo de la cuenta que llama (del token de Supabase).
