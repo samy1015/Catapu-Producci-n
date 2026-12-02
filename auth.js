@@ -56,10 +56,17 @@ async function cargarClaveAppsScript() {
 // solo responden a esta cuenta.
 const CORREO_ADMIN = "s.bazalarez@catapu.com";
 const VISTAS_SOLO_ADMIN = ["garantias", "tickets"];
+// Edición manual de emergencia en Equipos (.solo-edicion): la cuenta
+// administradora y estas. Igual que CORREOS_EDICION en la función
+// "produccion" (ahí está la protección real).
+const CORREOS_EDICION = [CORREO_ADMIN, "v.chappa@catapu.com", "f.loayza@catapu.com"];
 
 async function aplicarPermisos() {
   const { data } = await supabaseCliente.auth.getUser();
   const correo = String(data.user?.email || "").trim().toLowerCase();
+  if (!CORREOS_EDICION.includes(correo)) {
+    document.querySelectorAll(".solo-edicion").forEach((elemento) => elemento.remove());
+  }
   if (correo === CORREO_ADMIN) return;
   document.querySelectorAll(".solo-admin").forEach((elemento) => elemento.remove());
   VISTAS_SOLO_ADMIN.forEach((vista) => {

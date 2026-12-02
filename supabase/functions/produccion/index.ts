@@ -133,7 +133,7 @@ entorno.serve(async (req: Request) => {
       resultado = await sincronizarExcel(hoja ? [hoja] : HOJAS_BD_ORDEN, { forzar: true });
     }
     else if (accion === "editarCelda") {
-      if (correoDelToken(req) !== CORREO_ADMIN) return responder({ error: "Solo la cuenta administradora puede editar." }, 403);
+      if (!CORREOS_EDICION.includes(correoDelToken(req))) return responder({ error: "Tu cuenta no tiene permiso para editar." }, 403);
       resultado = await editarCelda(cuerpo);
     }
     else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""), String(p.hojas || ""));
@@ -1644,6 +1644,9 @@ async function recorrido(imeisTexto: string) {
 // cada hoja ya migrada (las que tienen encabezados guardados en
 // sync_estado.columnas); las que no, siguen leyéndose del Excel.
 const CORREO_ADMIN = "s.bazalarez@catapu.com";
+// Pueden usar la edición manual de emergencia en Equipos (editarCelda).
+// Mantener igual que CORREOS_EDICION en auth.js.
+const CORREOS_EDICION = [CORREO_ADMIN, "v.chappa@catapu.com", "f.loayza@catapu.com"];
 const HOJAS_ANUALES_BD = ["2025", "2026"];
 
 type TipoCampo = "texto" | "fecha" | "numero" | "hora";
@@ -2105,7 +2108,7 @@ async function filasPorImeiDesdeBD(hoja: string, imeis: string[]) {
   return filas.map((f) => f.celdas);
 }
 
-// ---- Edición manual de una celda (emergencia, solo administrador) ----
+// ---- Edición manual de una celda (emergencia, cuentas de CORREOS_EDICION) ----
 // Escribe en el Excel (que sigue mandando) y en la base de datos. Antes
 // confirma que esa fila del Excel siga siendo del mismo equipo (mismo
 // IMEI): si alguien insertó o borró filas, la fila ya no es la misma.

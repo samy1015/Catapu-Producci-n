@@ -510,8 +510,8 @@
           <div class="panel-title-fila">
             <h2 class="panel-title" id="eq-titulo">Devoluciones</h2>
             <div class="eq-titulo-derecha">
-              <!-- Solo la cuenta administradora (auth.js quita .solo-admin al resto) -->
-              <label class="eq-switch solo-admin" title="Editar celdas a mano (solo emergencias)">
+              <!-- Solo las cuentas con edición (CORREOS_EDICION en auth.js quita .solo-edicion al resto) -->
+              <label class="eq-switch solo-edicion" title="Editar celdas a mano (solo emergencias)">
                 <input type="checkbox" id="eq-modo-edicion" />
                 <span class="eq-switch-pista" aria-hidden="true"></span>
                 <span>Editar (emergencia)</span>
@@ -519,7 +519,7 @@
               <span class="eq-en-vivo" id="eq-en-vivo">Cargando…</span>
             </div>
           </div>
-          <p class="eq-aviso-edicion solo-admin" id="eq-aviso-edicion" hidden>
+          <p class="eq-aviso-edicion solo-edicion" id="eq-aviso-edicion" hidden>
             Modo edición: haz clic en una celda, cambia el valor y presiona Enter (Esc cancela).
             Se guarda en el Excel y en la base de datos. Fechas como dd/mm/aaaa.
           </p>
