@@ -130,6 +130,12 @@
         La fecha "Desde" es posterior a "Hasta". Corrige el rango para ver resultados.
       </p>
 
+      <!-- Resultado de búsqueda por IMEI (oculto si no hay búsqueda) -->
+      <section class="panel panel-wide" id="panel-busqueda-imei" hidden>
+        <h2 class="panel-title">Resultado de búsqueda — IMEI</h2>
+        <div id="resultado-imei"></div>
+      </section>
+
       <!-- Subpestañas de Producción (ver mostrarSubpestanaProduccion en script.js) -->
       <nav class="subpestanas" role="tablist" aria-label="Secciones de Producción">
         <button type="button" class="subpestana is-activa" role="tab" aria-selected="true"
@@ -142,11 +148,6 @@
 
       <main>
 
-        <!-- Resultado de búsqueda por IMEI (oculto si no hay búsqueda) -->
-        <section class="panel panel-wide" id="panel-busqueda-imei" hidden>
-          <h2 class="panel-title">Resultado de búsqueda — IMEI</h2>
-          <div id="resultado-imei"></div>
-        </section>
 
         <div class="subpanel" id="prod-sub-resumen" role="tabpanel">
 

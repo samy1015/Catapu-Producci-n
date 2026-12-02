@@ -3261,3 +3261,16 @@ main {
 .eq-recorrido-estado.is-error {
   color: var(--bad);
 }
+
+/* Resultado de búsqueda por IMEI: arriba de las subpestanas de Producción
+   (fuera de <main>, así que lleva su propio margen). */
+#panel-busqueda-imei {
+  width: auto;
+  margin: 20px 28px 4px;
+}
+
+@media (max-width: 560px) {
+  #panel-busqueda-imei {
+    margin: 16px 16px 4px;
+  }
+}

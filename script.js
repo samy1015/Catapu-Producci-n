@@ -4,16 +4,6 @@
 // Producción y Reparación leen PRODUCCION.xlsx (Microsoft 365) vía la
 // Edge Function de Supabase: ver llamarExcel más abajo.
 
-// Script de Correos/JotForm (apps-script/correos.gs), creado dentro de
-// catapu.serviciotecnico@gmail.com. Da el historial de un IMEI: falla
-// inicial, diagnóstico técnico, conclusión, técnico y cuántos clientes
-// distintos ha tenido el equipo.
-const URL_CORREOS =
-  "https://script.google.com/macros/s/AKfycby1AgKW9_Z6uhtjOR14HT6dlllfHtK63-OvrEmcOW9HZ-VVx4dLdD047TMabf-bujfK/exec";
-
-// El historial de un IMEI no cambia mientras se está viendo la página,
-// así que se guarda aquí para no volver a pedirlo si se abre dos veces.
-const historialImeiCache = new Map();
 
 // Aquí guardamos en memoria todos los registros que trae la hoja,
 // sin filtrar. Cada vez que el usuario cambia un filtro, partimos
@@ -1463,18 +1453,6 @@ function fechaCorta(valor) {
   return f === "—" ? "" : f;
 }
 
-function diasEntre(desde, hasta) {
-  const a = Date.parse(String(desde || "").slice(0, 10));
-  const b = Date.parse(String(hasta || "").slice(0, 10));
-  if (isNaN(a) || isNaN(b)) return null;
-  return Math.max(0, Math.round((b - a) / 86400000));
-}
-
-function hoyIso() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
 const ICONOS_RECORRIDO = {
   ingreso: '<path d="M12 6v12M6 12h12"/>',
   pulido: '<path d="M12 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>',
@@ -1621,8 +1599,6 @@ function renderizarDetalleImei(registro) {
   if (fPulido || pulidor) estado = { texto: "En taller · pulido", clase: "proceso" };
   if (fBateria || bateriaPasa) estado = { texto: "En taller · batería", clase: "proceso" };
   if (fChequeo) estado = { texto: "Listo · chequeado", clase: "listo" };
-  const dias = diasEntre(fIngreso, fChequeo || hoyIso());
-  const diasTexto = dias === null ? "" : `${dias} día${dias === 1 ? "" : "s"} en taller`;
 
   // Batería (en el Excel viene como fracción: 0.84 = 84%)
   const bateriaCruda = dato("% BATERIA");
@@ -1702,7 +1678,6 @@ function renderizarDetalleImei(registro) {
           </div>` : ""}
           <div class="eq-estado">
             <span class="eq-estado-pill eq-estado--${estado.clase}"><span class="eq-estado-punto"></span>${h(estado.texto)}</span>
-            ${diasTexto ? `<span class="eq-dias">${h(diasTexto)}</span>` : ""}
           </div>
         </div>
       </header>
@@ -1749,61 +1724,13 @@ function renderizarDetalleImei(registro) {
         <p class="eq-recorrido-estado" data-recorrido-estado="${idRecorrido}"></p>
       </section>
 
-      ${imei ? `
-      <div class="eq-historial">
-        <button type="button" class="btn-historial-imei" data-imei="${h(imei)}">Ver historial de correos ▾</button>
-        <div class="historial-imei-panel" data-imei="${h(imei)}" hidden></div>
-      </div>` : ""}
     </article>`;
 }
 
 // ----------------------------------------------------------
 // Historial de un IMEI (correos de JotForm: recepción + informe técnico)
-// Mismo endpoint y misma forma de datos que usa Garantías.
+// Lo usa Garantías (garantias.js); Producción ya no lo muestra.
 // ----------------------------------------------------------
-// Solo un historial abierto a la vez: al abrir uno, se cierra el que
-// estuviera abierto antes (si era otro).
-let panelHistorialAbierto = null; // { boton, panel } o null
-
-async function alternarHistorialImei(boton) {
-  const panel = boton.nextElementSibling;
-  if (!panel || !panel.classList.contains("historial-imei-panel")) return;
-
-  const yaAbierto = !panel.hidden;
-
-  if (panelHistorialAbierto && panelHistorialAbierto.panel !== panel) {
-    panelHistorialAbierto.panel.hidden = true;
-    panelHistorialAbierto.boton.textContent = "Ver historial de correos ▾";
-  }
-
-  const abrir = !yaAbierto;
-  panel.hidden = !abrir;
-  boton.textContent = abrir ? "Ocultar historial ▴" : "Ver historial de correos ▾";
-  panelHistorialAbierto = abrir ? { boton, panel } : null;
-  if (!abrir) return;
-
-  const imei = boton.dataset.imei;
-
-  if (historialImeiCache.has(imei)) {
-    panel.innerHTML = renderizarHistorialImei(historialImeiCache.get(imei));
-    return;
-  }
-
-  panel.innerHTML = '<p class="imei-not-found">Cargando historial…</p>';
-  try {
-    const datos = await cargarViaJSONP(`${URL_CORREOS}?imei=${encodeURIComponent(imei)}`);
-    if (datos && datos.error) throw new Error(datos.error);
-    if (!datos || !Array.isArray(datos.eventos)) {
-      throw new Error("Formato inesperado: revisa que apps-script/correos.gs esté publicado.");
-    }
-    historialImeiCache.set(imei, datos);
-    panel.innerHTML = renderizarHistorialImei(datos);
-  } catch (error) {
-    console.error(error);
-    panel.innerHTML = `<p class="imei-not-found">No se pudo cargar el historial. (${escaparHtml(error.message)})</p>`;
-  }
-}
-
 // `claseVacio` es la clase CSS de los mensajes informativos (no error):
 // Producción usa "imei-not-found", pero Garantías (que reutiliza esta
 // misma función) usa "ranking-empty" para que combine con el resto de
@@ -2216,8 +2143,6 @@ el.tablaModelos.addEventListener("click", (evento) => {
   if (fila) alternarColores(fila);
 });
 el.resultadoImei.addEventListener("click", (evento) => {
-  const boton = evento.target.closest(".btn-historial-imei");
-  if (boton) alternarHistorialImei(boton);
   const verMovimientos = evento.target.closest(".eq-btn-movimientos");
   if (verMovimientos) {
     const lista = el.resultadoImei.querySelector(`.eq-pasos[data-recorrido="${verMovimientos.dataset.recorrido}"]`);
