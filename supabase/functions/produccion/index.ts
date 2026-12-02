@@ -132,6 +132,10 @@ entorno.serve(async (req: Request) => {
       if (hoja && !HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
       resultado = await sincronizarExcel(hoja ? [hoja] : HOJAS_BD_ORDEN, { forzar: true });
     }
+    else if (accion === "editarCelda") {
+      if (correoDelToken(req) !== CORREO_ADMIN) return responder({ error: "Solo la cuenta administradora puede editar." }, 403);
+      resultado = await editarCelda(cuerpo);
+    }
     else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""), String(p.hojas || ""));
     else if (accion === "recorrido") resultado = await recorrido(String(p.imeis || ""));
     else if (accion === "registrarDevoluciones") resultado = await registrarDevoluciones(cuerpo);
@@ -2037,7 +2041,10 @@ async function hojaComoTextoDesdeBD(hoja: string, estado: any) {
     if (campos[n]?.[1] === "hora") return "hora";
     return n === "% BATERIA" ? "porcentaje" : "";
   });
-  const filas = (await celdasDeHoja(hoja)).map((celdas) =>
+  const todas = await celdasDeHoja(hoja);
+  // Fila del Excel de cada una (para la edición manual de emergencia).
+  const filasExcel = todas.map((celdas) => Number(celdas.__fila) || 0);
+  const filas = todas.map((celdas) =>
     columnas.map((c, i) => {
       const v = c ? celdas[c] ?? null : null;
       if (tipos[i] === "fecha") {
@@ -2049,7 +2056,7 @@ async function hojaComoTextoDesdeBD(hoja: string, estado: any) {
       return texto(v);
     })
   );
-  return { columnas, filas };
+  return { columnas, filas, filasExcel, editable: true };
 }
 
 // "EQUI. POR TEC." desde la tabla (misma forma que entregas()).
@@ -2096,6 +2103,77 @@ async function filasPorImeiDesdeBD(hoja: string, imeis: string[]) {
   const filas: { celdas: Record<string, Celda> }[] =
     (await bd(`${HOJAS_BD[hoja].tabla}?hoja=eq.${encodeURIComponent(hoja)}&imei=in.(${lista})&select=celdas&order=fila`)) || [];
   return filas.map((f) => f.celdas);
+}
+
+// ---- Edición manual de una celda (emergencia, solo administrador) ----
+// Escribe en el Excel (que sigue mandando) y en la base de datos. Antes
+// confirma que esa fila del Excel siga siendo del mismo equipo (mismo
+// IMEI): si alguien insertó o borró filas, la fila ya no es la misma.
+const COLUMNAS_NO_EDITABLES = ["DIAS", "DIAS EN PIEZAS"]; // fórmulas
+
+async function editarCelda(c: any) {
+  const hoja = String(c.hoja || "");
+  const fila = Number(c.fila);
+  const columna = String(c.columna || "");
+  const valorTexto = String(c.valor ?? "").trim();
+  const imeiOriginal = String(c.imeiOriginal ?? "").replace(/\D/g, "");
+  if (!HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
+  if (!Number.isInteger(fila) || fila < 2) throw new Error("Fila inválida.");
+  const estado = await migradas(hoja);
+  if (!estado) throw new Error(`La hoja "${hoja}" todavía no está en la base de datos.`);
+  const cabecera: string[] = estado.columnas[hoja];
+  const iCol = cabecera.findIndex((n) => n === columna);
+  if (iCol === -1) throw new Error(`No existe la columna "${columna}" en "${hoja}".`);
+  const nombre = normalizarEncabezado(columna);
+  if (COLUMNAS_NO_EDITABLES.includes(nombre)) throw new Error(`"${columna}" es una fórmula: no se edita a mano.`);
+  const iImei = cabecera.findIndex((n) => normalizarEncabezado(n) === "IMEI");
+
+  // Valor y formato según la columna.
+  let valor: Celda = valorTexto;
+  let formato: string | null = null;
+  const tipo = HOJAS_BD[hoja].campos[nombre]?.[1];
+  if (valorTexto === "") valor = "";
+  else if (nombre.startsWith("FECHA") || tipo === "fecha") {
+    const m = valorTexto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (!m) throw new Error("La fecha debe ser dd/mm/aaaa.");
+    const ms = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    const d = new Date(ms);
+    if (d.getUTCDate() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1) throw new Error("Esa fecha no existe.");
+    valor = Math.round((ms - EPOCA_EXCEL) / 86400000);
+    formato = "dd/mm/yyyy";
+  } else if (tipo === "hora") {
+    const m = valorTexto.match(/^(\d{1,2}):(\d{2})$/);
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error("La hora debe ser HH:MM.");
+    valor = (Number(m[1]) * 60 + Number(m[2])) / 1440;
+    formato = "hh:mm";
+  } else if (nombre === "% BATERIA") {
+    const n = Number(valorTexto.replace("%", "").replace(",", "."));
+    if (isNaN(n)) throw new Error("% BATERIA debe ser un número (ej. 84 u 84%).");
+    valor = n > 1 ? n / 100 : n;
+    formato = "0%";
+  } else if (nombre === "IMEI" || nombre === "IMEI 2") {
+    valor = imeiCelda(valorTexto.replace(/\s+/g, ""));
+    formato = "0";
+  } else if (/^\d{1,9}$/.test(valorTexto)) {
+    valor = Number(valorTexto); // ciclos, capacidad, N°…
+  } else {
+    valor = valorTexto.toUpperCase();
+  }
+
+  return conSesion(async (libro) => {
+    // ¿Sigue siendo el mismo equipo?
+    if (iImei !== -1) {
+      const actual = await leerRango(libro, hoja, `${letraColumna(iImei + 1)}${fila}`);
+      const imeiExcel = texto(actual?.[0]?.[0]).replace(/\D/g, "");
+      if (imeiExcel !== imeiOriginal) {
+        throw new Error(`La fila ${fila} del Excel ya no es ese equipo (tiene IMEI "${imeiExcel || "vacío"}"). Presiona Actualizar y vuelve a intentar.`);
+      }
+    }
+    const direccion = `${letraColumna(iCol + 1)}${fila}`;
+    await escribirRango(libro, hoja, direccion, [[valor]], [[formato]]);
+    await reflejarEnBD(hoja, new Map([[fila, [valor]]]), iCol).catch(avisarFalloReflejo);
+    return { ok: true, hoja, fila, columna };
+  });
 }
 
 // Correo de la cuenta que llama (del token de Supabase).

@@ -117,6 +117,11 @@
   // Tabla
   // ----------------------------------------------------------
   function renderizarTabla() {
+    // Con una celda abierta para editar no se redibuja (se perdería lo escrito).
+    if (edicion.abierta) {
+      edicion.redibujarAlCerrar = true;
+      return;
+    }
     ui.titulo.textContent = TITULOS[hojaActiva];
     const datos = hojas[hojaActiva];
     if (!datos || datos.error) {
@@ -128,21 +133,135 @@
 
     const busqueda = ui.buscar.value.trim().toLowerCase();
     // Lo más reciente arriba: las filas nuevas se agregan al final de la hoja.
+    // Se guarda la posición original (i) para la edición.
     const filas = datos.filas
-      .slice()
+      .map((fila, i) => ({ fila, i }))
       .reverse()
-      .filter((fila) => !busqueda || fila.some((c) => c.toLowerCase().includes(busqueda)));
+      .filter(({ fila }) => !busqueda || fila.some((c) => c.toLowerCase().includes(busqueda)));
+    const editable = edicion.activa && datos.editable && Array.isArray(datos.filasExcel);
+    const puedeEditar = datos.columnas.map((c) => editable && !NO_EDITABLES.includes(c.trim().toUpperCase()));
 
     ui.titulo.innerHTML = `${escaparHtml(TITULOS[hojaActiva])} <span class="panel-title-count">${filas.length}</span>`;
     ui.thead.innerHTML = `<tr>${datos.columnas.map((c) => `<th>${escaparHtml(c)}</th>`).join("")}</tr>`;
     ui.tbody.innerHTML = filas.length
       ? filas
           .slice(0, MAX_FILAS)
-          .map((fila) => `<tr>${datos.columnas.map((_, i) => `<td>${escaparHtml(fila[i] ?? "")}</td>`).join("")}</tr>`)
+          .map(({ fila, i }) => `<tr data-i="${i}">${datos.columnas
+            .map((_, j) => `<td data-c="${j}"${puedeEditar[j] ? ' class="eq-editable"' : ""}>${escaparHtml(fila[j] ?? "")}</td>`)
+            .join("")}</tr>`)
           .join("")
       : `<tr><td colspan="${datos.columnas.length || 1}" class="ranking-empty">${busqueda ? "Nada coincide con la búsqueda." : "La hoja está vacía."}</td></tr>`;
     ui.mas.hidden = filas.length <= MAX_FILAS;
     ui.mas.textContent = `Se muestran las ${MAX_FILAS} más recientes de ${filas.length}. Usa "Buscar" para encontrar las demás.`;
+  }
+
+  // ----------------------------------------------------------
+  // Edición manual (emergencia, solo administrador)
+  // ----------------------------------------------------------
+  // Clic en una celda -> se vuelve un campo; Enter guarda (Excel + base de
+  // datos), Esc cancela. La función confirma antes que esa fila del Excel
+  // siga siendo el mismo equipo (mismo IMEI).
+  const NO_EDITABLES = ["DIAS", "DIAS EN PIEZAS"]; // fórmulas
+  const edicion = { activa: false, abierta: false, redibujarAlCerrar: false };
+  const switchEdicion = document.getElementById("eq-modo-edicion");
+  const avisoEdicion = document.getElementById("eq-aviso-edicion");
+
+  if (switchEdicion) {
+    switchEdicion.addEventListener("change", () => {
+      edicion.activa = switchEdicion.checked;
+      if (avisoEdicion) avisoEdicion.hidden = !edicion.activa;
+      ui.vista.classList.toggle("eq-en-edicion", edicion.activa);
+      renderizarTabla();
+    });
+  }
+
+  ui.tbody.addEventListener("click", (evento) => {
+    const celda = evento.target.closest("td.eq-editable");
+    if (!celda || !edicion.activa || edicion.abierta) return;
+    abrirCelda(celda);
+  });
+
+  function abrirCelda(celda) {
+    const hoja = hojaActiva;
+    const datos = hojas[hoja];
+    const i = Number(celda.parentElement.dataset.i);
+    const j = Number(celda.dataset.c);
+    const original = datos.filas[i][j] ?? "";
+    edicion.abierta = true;
+
+    const campo = document.createElement("input");
+    campo.type = "text";
+    campo.className = "eq-celda-input";
+    campo.value = original;
+    celda.textContent = "";
+    celda.appendChild(campo);
+    campo.focus();
+    campo.select();
+
+    let terminado = false;
+    const cerrar = (texto) => {
+      terminado = true;
+      edicion.abierta = false;
+      celda.textContent = texto;
+      if (edicion.redibujarAlCerrar) {
+        edicion.redibujarAlCerrar = false;
+        renderizarTabla();
+      }
+    };
+
+    const guardar = async () => {
+      if (terminado) return;
+      const nuevo = campo.value.trim();
+      if (nuevo === String(original).trim()) return cerrar(original);
+      terminado = true;
+      campo.disabled = true;
+      celda.classList.add("is-guardando");
+      const iImei = datos.columnas.findIndex((c) => c.trim().toUpperCase() === "IMEI");
+      try {
+        await llamarExcel({}, {
+          accion: "editarCelda",
+          hoja,
+          fila: datos.filasExcel[i],
+          columna: datos.columnas[j],
+          valor: nuevo,
+          imeiOriginal: iImei === -1 ? "" : datos.filas[i][iImei],
+        });
+        // Se muestra ya; la versión de la base de datos llega con la próxima carga.
+        const columna = datos.columnas[j].trim().toUpperCase();
+        const mostrado = columna === "% BATERIA" && nuevo && !nuevo.includes("%") ? `${nuevo}%` : nuevo.toUpperCase();
+        datos.filas[i][j] = mostrado;
+        mostrarError("");
+        celda.classList.remove("is-guardando");
+        celda.classList.add("is-guardado");
+        setTimeout(() => celda.classList.remove("is-guardado"), 1500);
+        edicion.abierta = false;
+        celda.textContent = mostrado;
+        if (edicion.redibujarAlCerrar) {
+          edicion.redibujarAlCerrar = false;
+          renderizarTabla();
+        }
+        setTimeout(() => cargarGrupo(grupoDe(hoja), { forzar: true }), 1500);
+      } catch (error) {
+        console.error(error);
+        celda.classList.remove("is-guardando");
+        mostrarError(`No se guardó el cambio. (${error.message})`);
+        cerrar(original);
+      }
+    };
+
+    campo.addEventListener("keydown", (evento) => {
+      if (evento.key === "Enter") {
+        evento.preventDefault();
+        guardar();
+      } else if (evento.key === "Escape") {
+        evento.preventDefault();
+        cerrar(original);
+      }
+    });
+    campo.addEventListener("blur", () => {
+      // Al salir del campo sin Enter: se cancela (evita guardar por accidente).
+      if (!terminado) cerrar(original);
+    });
   }
 
   function elegirHoja(hoja) {

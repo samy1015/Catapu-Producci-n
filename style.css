@@ -3274,3 +3274,116 @@ main {
     margin: 16px 16px 4px;
   }
 }
+
+/* ---------- Equipos: edición manual (emergencia) ---------- */
+.eq-titulo-derecha {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.eq-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  color: var(--text-dim);
+  user-select: none;
+}
+
+.eq-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.eq-switch-pista {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--panel-alt);
+  border: 1px solid var(--line);
+  transition: background 0.15s ease;
+}
+
+.eq-switch-pista::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.eq-switch input:checked + .eq-switch-pista {
+  background: color-mix(in srgb, var(--bad) 30%, transparent);
+  border-color: var(--bad);
+}
+
+.eq-switch input:checked + .eq-switch-pista::after {
+  transform: translateX(16px);
+  background: var(--bad);
+}
+
+.eq-switch input:checked ~ span:last-child {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.eq-switch input:focus-visible + .eq-switch-pista {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.eq-aviso-edicion {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--bad);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+#eq-tabla td.eq-editable {
+  cursor: text;
+}
+
+#eq-tabla td.eq-editable:hover {
+  outline: 1px dashed var(--bad);
+  outline-offset: -2px;
+}
+
+#eq-tabla td.is-guardando {
+  opacity: 0.5;
+}
+
+#eq-tabla td.is-guardado {
+  background: color-mix(in srgb, var(--good) 18%, transparent);
+}
+
+.eq-celda-input {
+  width: 100%;
+  min-width: 90px;
+  background: var(--panel);
+  border: 1px solid var(--bad);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-switch-pista,
+  .eq-switch-pista::after {
+    transition: none;
+  }
+}
