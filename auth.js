@@ -61,6 +61,7 @@ async function aplicarPermisos() {
   const { data } = await supabaseCliente.auth.getUser();
   const correo = String(data.user?.email || "").trim().toLowerCase();
   if (correo === CORREO_ADMIN) return;
+  document.querySelectorAll(".solo-admin").forEach((elemento) => elemento.remove());
   VISTAS_SOLO_ADMIN.forEach((vista) => {
     document.querySelector(`.nav-link[data-vista="${vista}"]`)?.remove();
     document.getElementById(`vista-${vista}`)?.remove();

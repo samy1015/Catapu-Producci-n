@@ -1,5 +1,5 @@
 // ============================================================
-// VISTA EQUIPOS — pestañas DEVOLUCIONES, MUERTOS, PIEZA y REPARACION
+// VISTA EQUIPOS — pestañas DEVOLUCIONES, MUERTOS, PIEZA, REPARACION, 2026 y 2025
 // ------------------------------------------------------------
 // Se carga después de script.js y reutiliza sus globales: llamarExcel,
 // escaparHtml, mapaImeiTaller, MIN_DIGITOS_IMEI_ESCANEO y
@@ -16,7 +16,17 @@
   const MAX_FILAS = 300; // más que esto, se pide usar el buscador
   const CLAVE_HOJA = "catapu-equipos-hoja";
   const HOJA_DEVOLUCIONES = "DEVOLUCIONES";
-  const TITULOS = { DEVOLUCIONES: "Devoluciones", MUERTOS: "Muertos", PIEZA: "Pieza", REPARACION: "Reparación" };
+  const TITULOS = {
+    DEVOLUCIONES: "Devoluciones", MUERTOS: "Muertos", PIEZA: "Pieza", REPARACION: "Reparación",
+    2026: "2026", 2025: "2025",
+  };
+  // Grupos de carga: las 4 hojas chicas van juntas en una llamada; las
+  // de los años (~11 mil filas cada una) van aparte, cada una con su
+  // eTag, y en vivo solo se revisa la que se está mirando.
+  const ANUALES = ["2026", "2025"];
+  const grupoDe = (hoja) => (ANUALES.includes(hoja) ? hoja : "chicas");
+  const grupos = {}; // grupo -> {etag, recibido, enCurso, forzarAlTerminar}
+  ["chicas", ...ANUALES].forEach((g) => (grupos[g] = { etag: "", recibido: null, enCurso: false, forzarAlTerminar: false }));
 
   const ui = {
     vista: document.getElementById("vista-equipos"),
@@ -33,10 +43,7 @@
   };
 
   let hojaActiva = HOJA_DEVOLUCIONES;
-  // Las 4 hojas llegan juntas en cada carga: cambiar de pestaña es instantáneo.
-  const cache = { etag: "", hojas: {}, recibido: null }; // hojas: nombre -> {columnas, filas} | {error}
-  let enCurso = false;
-  let forzarAlTerminar = false; // un "forzar" pedido mientras había otra carga
+  const hojas = {}; // nombre -> {columnas, filas} | {error}
 
   const vistaVisible = () => ui.vista && !ui.vista.hidden && !document.hidden;
 
@@ -50,47 +57,60 @@
   }
 
   // ----------------------------------------------------------
-  // Carga de las 4 hojas (con eTag: si el Excel no cambió, no se baja nada)
+  // Carga (con eTag: si el Excel no cambió, no se baja nada)
   // ----------------------------------------------------------
-  async function cargarHojas({ forzar = false } = {}) {
-    if (enCurso) {
-      if (forzar) forzarAlTerminar = true;
+  async function cargarGrupo(grupo, { forzar = false } = {}) {
+    const estado = grupos[grupo];
+    if (estado.enCurso) {
+      if (forzar) estado.forzarAlTerminar = true;
       return;
     }
-    enCurso = true;
-    ui.refrescar.classList.add("is-loading");
+    estado.enCurso = true;
+    const esActivo = () => grupoDe(hojaActiva) === grupo;
+    if (esActivo()) ui.refrescar.classList.add("is-loading");
     try {
-      const datos = await llamarExcel({ accion: "hojasEquipos", etag: forzar ? "" : cache.etag });
+      const parametros = { accion: "hojasEquipos", etag: forzar ? "" : estado.etag };
+      if (grupo !== "chicas") parametros.hojas = grupo;
+      const datos = await llamarExcel(parametros);
       if (!datos.sinCambios) {
-        cache.etag = datos.etag;
-        cache.hojas = datos.hojas || {};
-        renderizarTabla();
+        estado.etag = datos.etag;
+        Object.assign(hojas, datos.hojas || {});
+        if (esActivo()) renderizarTabla();
       }
-      cache.recibido = new Date();
-      actualizarEstado();
+      estado.recibido = new Date();
+      if (esActivo()) actualizarEstado();
     } catch (error) {
       console.error(error);
-      mostrarError(`No se pudieron cargar las hojas. (${error.message})`);
-      ui.enVivo.textContent = "Sin conexión con el Excel";
+      if (esActivo()) {
+        mostrarError(`No se pudo cargar ${TITULOS[hojaActiva]}. (${error.message})`);
+        ui.enVivo.textContent = "Sin conexión con el Excel";
+      }
     } finally {
-      enCurso = false;
-      ui.refrescar.classList.remove("is-loading");
-      if (forzarAlTerminar) {
-        forzarAlTerminar = false;
-        cargarHojas({ forzar: true });
+      estado.enCurso = false;
+      if (esActivo()) ui.refrescar.classList.remove("is-loading");
+      if (estado.forzarAlTerminar) {
+        estado.forzarAlTerminar = false;
+        cargarGrupo(grupo, { forzar: true });
       }
     }
   }
 
+  // En vivo: las 4 chicas siempre; una hoja de año solo si se está viendo.
+  function cargarHojas() {
+    cargarGrupo("chicas");
+    if (grupoDe(hojaActiva) !== "chicas") cargarGrupo(grupoDe(hojaActiva));
+  }
+
   // Error de la hoja activa (si solo esa falló) + etiqueta "En vivo".
   function actualizarEstado() {
-    const hoja = cache.hojas[hojaActiva];
+    const hoja = hojas[hojaActiva];
     mostrarError(hoja && hoja.error ? `No se pudo cargar ${TITULOS[hojaActiva]}. (${hoja.error})` : "");
     actualizarEtiquetaEnVivo();
   }
 
   function actualizarEtiquetaEnVivo() {
-    ui.enVivo.textContent = cache.recibido ? `● En vivo · revisado ${horaCorta(cache.recibido)}` : "Cargando…";
+    const recibido = grupos[grupoDe(hojaActiva)].recibido;
+    ui.enVivo.textContent = recibido && hojas[hojaActiva] ? `● En vivo · revisado ${horaCorta(recibido)}` : "Cargando…";
   }
 
   // ----------------------------------------------------------
@@ -98,7 +118,7 @@
   // ----------------------------------------------------------
   function renderizarTabla() {
     ui.titulo.textContent = TITULOS[hojaActiva];
-    const datos = cache.hojas[hojaActiva];
+    const datos = hojas[hojaActiva];
     if (!datos || datos.error) {
       ui.thead.innerHTML = "";
       ui.tbody.innerHTML = "";
@@ -134,6 +154,7 @@
       boton.setAttribute("aria-selected", String(activa));
     });
     ui.panelDevolucion.hidden = hoja !== HOJA_DEVOLUCIONES;
+    ui.refrescar.classList.toggle("is-loading", grupos[grupoDe(hoja)].enCurso);
     renderizarTabla();
     actualizarEstado();
     try {
@@ -141,11 +162,18 @@
     } catch (error) {
       // sin almacenamiento: no se recuerda
     }
+    // Una hoja de año pudo cambiar mientras se miraba otra: se revisa al entrar.
+    if (vistaVisible() && grupoDe(hoja) !== "chicas") cargarGrupo(grupoDe(hoja));
   }
 
   ui.pestanas.forEach((boton) => boton.addEventListener("click", () => elegirHoja(boton.dataset.hoja)));
-  ui.buscar.addEventListener("input", renderizarTabla);
-  ui.refrescar.addEventListener("click", () => cargarHojas({ forzar: true }));
+  // Con 11 mil filas, se espera a que se deje de escribir un momento.
+  let temporizadorBusqueda = null;
+  ui.buscar.addEventListener("input", () => {
+    clearTimeout(temporizadorBusqueda);
+    temporizadorBusqueda = setTimeout(renderizarTabla, 150);
+  });
+  ui.refrescar.addEventListener("click", () => cargarGrupo(grupoDe(hojaActiva), { forzar: true }));
 
   // En vivo: solo con la vista abierta (al abrir la página se cargan igual, ver abajo).
   setInterval(() => {
@@ -257,8 +285,8 @@
       renderizarListaDev();
       // Se relee ya, y otra vez en un rato: justo después de escribir,
       // Excel a veces devuelve todavía la versión anterior.
-      cargarHojas({ forzar: true });
-      setTimeout(() => cargarHojas({ forzar: true }), 20000);
+      cargarGrupo("chicas", { forzar: true });
+      setTimeout(() => cargarGrupo("chicas", { forzar: true }), 20000);
     } catch (error) {
       console.error(error);
       avisoDev("No se pudo guardar. (" + error.message + ")", true);
@@ -306,6 +334,42 @@
     dev.imei.focus();
   });
 
-  // Al abrir la página se cargan las 4 hojas (así ya están listas al entrar).
-  cargadoresDeVista.equipos = () => cargarHojas();
+  // ----------------------------------------------------------
+  // Sincronizar 2025/2026 con la base de datos (solo administrador)
+  // ----------------------------------------------------------
+  // De a una hoja por llamada (cada una son ~11 mil filas). Se puede
+  // repetir: solo copia lo que cambió.
+  const btnSincronizar = document.getElementById("eq-btn-sincronizar");
+  const syncStatus = document.getElementById("eq-sync-status");
+  if (btnSincronizar && syncStatus) {
+    btnSincronizar.addEventListener("click", async () => {
+      btnSincronizar.disabled = true;
+      syncStatus.hidden = false;
+      syncStatus.classList.remove("is-error");
+      const partes = [];
+      try {
+        for (const hoja of ["2025", "2026"]) {
+          syncStatus.textContent = `Copiando ${hoja} a la base de datos…`;
+          const datos = await llamarExcel({}, { accion: "sincronizarAnuales", hoja });
+          const r = datos.hojas?.[hoja];
+          if (r) partes.push(`${hoja}: ${r.filas} filas (${r.copiadas} copiadas, ${r.borradas} borradas)`);
+        }
+        syncStatus.textContent = `Listo. ${partes.join(" · ")}.`;
+        // La vista ya puede leer 2025/2026 de la base de datos.
+        ANUALES.forEach((hoja) => cargarGrupo(hoja, { forzar: true }));
+      } catch (error) {
+        console.error(error);
+        syncStatus.textContent = `No se pudo sincronizar. (${error.message})${partes.length ? " Hecho: " + partes.join(" · ") : ""}`;
+        syncStatus.classList.add("is-error");
+      } finally {
+        btnSincronizar.disabled = false;
+      }
+    });
+  }
+
+  // Al abrir la página se cargan todas las hojas (así ya están listas al entrar).
+  cargadoresDeVista.equipos = () => {
+    cargarGrupo("chicas");
+    ANUALES.forEach((hoja) => cargarGrupo(hoja));
+  };
 })();
