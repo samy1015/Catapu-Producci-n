@@ -131,18 +131,25 @@
       return;
     }
 
-    const busqueda = ui.buscar.value.trim().toLowerCase();
-    // Lo más reciente arriba: las filas nuevas se agregan al final de la hoja.
-    // Se guarda la posición original (i) para la edición.
-    const filas = datos.filas
-      .map((fila, i) => ({ fila, i }))
-      .reverse()
-      .filter(({ fila }) => !busqueda || fila.some((c) => c.toLowerCase().includes(busqueda)));
+    // Buscar + filtros de columna, y el orden elegido (o lo más reciente arriba).
+    const filas = ordenarFilas(datos, filasFiltradas(datos));
     const editable = edicion.activa && datos.editable && Array.isArray(datos.filasExcel);
     const puedeEditar = datos.columnas.map((c) => editable && !NO_EDITABLES.includes(c.trim().toUpperCase()));
+    const filtrosHoja = filtrosDe(hojaActiva);
+    const ordenHoja = orden[hojaActiva];
+    const hayFiltros = Object.keys(filtrosHoja).length > 0;
 
-    ui.titulo.innerHTML = `${escaparHtml(TITULOS[hojaActiva])} <span class="panel-title-count">${filas.length}</span>`;
-    ui.thead.innerHTML = `<tr>${datos.columnas.map((c) => `<th>${escaparHtml(c)}</th>`).join("")}</tr>`;
+    const total = hayFiltros ? ` <span class="eq-de-total">de ${datos.filas.length}</span>` : "";
+    ui.titulo.innerHTML = `${escaparHtml(TITULOS[hojaActiva])} <span class="panel-title-count">${filas.length}</span>${total}`;
+    ui.thead.innerHTML = `<tr>${datos.columnas
+      .map((c, j) => {
+        const filtrada = Boolean(filtrosHoja[c]);
+        const flecha = ordenHoja && ordenHoja.columna === c ? (ordenHoja.dir === "asc" ? " ↑" : " ↓") : "";
+        return `<th><span class="eq-th"><span>${escaparHtml(c)}${flecha}</span><button type="button" class="eq-filtro-btn${filtrada ? " is-activo" : ""}" data-c="${j}" aria-haspopup="dialog" aria-label="Filtrar y ordenar ${escaparHtml(c)}" title="${filtrada ? "Filtro activo" : "Filtrar / ordenar"}">${filtrada ? ICONO_EMBUDO : "▾"}</button></span></th>`;
+      })
+      .join("")}</tr>`;
+    ui.quitarFiltros.hidden = !hayFiltros && !ordenHoja;
+    const busqueda = ui.buscar.value.trim();
     ui.tbody.innerHTML = filas.length
       ? filas
           .slice(0, MAX_FILAS)
@@ -150,10 +157,264 @@
             .map((_, j) => `<td data-c="${j}"${puedeEditar[j] ? ' class="eq-editable"' : ""}>${escaparHtml(fila[j] ?? "")}</td>`)
             .join("")}</tr>`)
           .join("")
-      : `<tr><td colspan="${datos.columnas.length || 1}" class="ranking-empty">${busqueda ? "Nada coincide con la búsqueda." : "La hoja está vacía."}</td></tr>`;
+      : `<tr><td colspan="${datos.columnas.length || 1}" class="ranking-empty">${busqueda || hayFiltros ? "Nada coincide con la búsqueda o los filtros." : "La hoja está vacía."}</td></tr>`;
     ui.mas.hidden = filas.length <= MAX_FILAS;
-    ui.mas.textContent = `Se muestran las ${MAX_FILAS} más recientes de ${filas.length}. Usa "Buscar" para encontrar las demás.`;
+    ui.mas.textContent = `Se muestran las primeras ${MAX_FILAS} de ${filas.length}. Usa "Buscar" o los filtros de columna para encontrar las demás.`;
   }
+
+  // ----------------------------------------------------------
+  // Filtros de columna (como en Excel)
+  // ----------------------------------------------------------
+  // Cada encabezado tiene un botón ▾: ordenar y elegir con casillas qué
+  // valores se muestran. Los filtros de varias columnas se suman (y).
+  // Se guardan por hoja y por nombre de columna, solo mientras la página
+  // esté abierta.
+  const filtros = {}; // hoja -> {columna: Set de valores permitidos}
+  const orden = {}; // hoja -> {columna, dir: "asc" | "desc"}
+  const filtrosDe = (hoja) => (filtros[hoja] ||= {});
+  const VACIAS = "(Vacías)";
+  const MAX_VALORES_LISTA = 1000;
+  const ICONO_EMBUDO =
+    '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M1.5 2h13l-5 6v5l-3 1.5V8z"/></svg>';
+  ui.quitarFiltros = document.getElementById("eq-quitar-filtros");
+
+  const valorCelda = (v) => String(v ?? "").trim();
+
+  // Filas visibles: "Buscar" + filtros de columna, menos la columna `excepto`
+  // (para listar sus valores como hace Excel). Lo más reciente primero.
+  function filasFiltradas(datos, excepto = -1) {
+    const busqueda = ui.buscar.value.trim().toLowerCase();
+    const activos = Object.entries(filtrosDe(hojaActiva))
+      .map(([columna, permitidos]) => [datos.columnas.indexOf(columna), permitidos])
+      .filter(([j]) => j !== -1 && j !== excepto);
+    const filas = [];
+    for (let i = datos.filas.length - 1; i >= 0; i--) {
+      const fila = datos.filas[i];
+      if (busqueda && !fila.some((c) => String(c ?? "").toLowerCase().includes(busqueda))) continue;
+      if (!activos.every(([j, permitidos]) => permitidos.has(valorCelda(fila[j])))) continue;
+      filas.push({ fila, i });
+    }
+    return filas;
+  }
+
+  // Clave para ordenar: fechas dd/mm/aaaa y números (también "84%") como
+  // número; lo demás como texto. Vacías siempre al final.
+  function claveOrden(valor) {
+    const t = valorCelda(valor);
+    if (!t) return null;
+    const fecha = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (fecha) return { tipo: "fecha", v: Number(fecha[3]) * 10000 + Number(fecha[2]) * 100 + Number(fecha[1]) };
+    if (/^-?\d+(?:[.,]\d+)?%?$/.test(t)) return { tipo: "numero", v: Number(t.replace("%", "").replace(",", ".")) };
+    return { tipo: "texto", v: t.toLowerCase() };
+  }
+
+  function comparar(a, b) {
+    if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+    const textoA = a.tipo === "texto", textoB = b.tipo === "texto";
+    if (textoA !== textoB) return textoA ? 1 : -1; // números/fechas antes que texto
+    if (textoA) return a.v.localeCompare(b.v, "es", { numeric: true });
+    return a.v - b.v;
+  }
+
+  function ordenarFilas(datos, filas) {
+    const o = orden[hojaActiva];
+    const j = o ? datos.columnas.indexOf(o.columna) : -1;
+    if (j === -1) return filas;
+    const signo = o.dir === "asc" ? 1 : -1;
+    const claves = new Map(filas.map((f) => [f, claveOrden(f.fila[j])]));
+    return filas.slice().sort((x, y) => {
+      const a = claves.get(x), b = claves.get(y);
+      if (a === null || b === null) return comparar(a, b); // vacías al final en los dos sentidos
+      return signo * comparar(a, b);
+    });
+  }
+
+  // Tipo de la columna (para los textos de ordenar).
+  function tipoColumna(valores) {
+    const tipos = { fecha: 0, numero: 0, texto: 0 };
+    valores.slice(0, 200).forEach((v) => {
+      const c = claveOrden(v);
+      if (c) tipos[c.tipo]++;
+    });
+    return Object.entries(tipos).sort((a, b) => b[1] - a[1])[0][0];
+  }
+
+  const menu = { el: null, boton: null };
+
+  function cerrarMenuFiltro() {
+    if (!menu.el) return;
+    menu.el.remove();
+    menu.el = null;
+    if (menu.boton && document.contains(menu.boton)) menu.boton.setAttribute("aria-expanded", "false");
+    menu.boton = null;
+  }
+
+  function abrirMenuFiltro(j, boton) {
+    cerrarMenuFiltro();
+    const hoja = hojaActiva;
+    const datos = hojas[hoja];
+    if (!datos || datos.error) return;
+    const columna = datos.columnas[j];
+    const filtrosHoja = filtrosDe(hoja);
+
+    // Valores de la columna entre las filas que dejan pasar los demás filtros.
+    const conteo = new Map();
+    filasFiltradas(datos, j).forEach(({ fila }) => {
+      const v = valorCelda(fila[j]);
+      conteo.set(v, (conteo.get(v) || 0) + 1);
+    });
+    const valores = [...conteo.keys()].sort((a, b) => comparar(claveOrden(a), claveOrden(b)));
+    const actual = filtrosHoja[columna];
+    const seleccion = new Set(actual ? valores.filter((v) => actual.has(v)) : valores);
+    const tipo = tipoColumna(valores);
+    const textosOrden =
+      tipo === "fecha" ? ["Más antiguo primero", "Más reciente primero"]
+      : tipo === "numero" ? ["De menor a mayor", "De mayor a menor"]
+      : ["Ordenar de A a Z", "Ordenar de Z a A"];
+    const o = orden[hoja];
+    const ordenadaPorEsta = o && o.columna === columna;
+
+    const el = document.createElement("div");
+    el.className = "eq-filtro-menu";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-label", `Filtro de ${columna}`);
+    el.innerHTML = `
+      <button type="button" class="eq-filtro-opcion${ordenadaPorEsta && o.dir === "asc" ? " is-activa" : ""}" data-orden="asc">↑ ${textosOrden[0]}</button>
+      <button type="button" class="eq-filtro-opcion${ordenadaPorEsta && o.dir === "desc" ? " is-activa" : ""}" data-orden="desc">↓ ${textosOrden[1]}</button>
+      ${ordenadaPorEsta ? '<button type="button" class="eq-filtro-opcion" data-orden="">Quitar orden</button>' : ""}
+      <button type="button" class="eq-filtro-opcion" data-quitar ${actual ? "" : "disabled"}>Borrar filtro de "${escaparHtml(columna)}"</button>
+      <hr class="eq-filtro-sep" />
+      <input type="search" class="search-box eq-filtro-buscar" placeholder="Buscar" autocomplete="off" aria-label="Buscar valores" />
+      <div class="eq-filtro-lista"></div>
+      <div class="eq-filtro-acciones">
+        <button type="button" class="btn-refresh eq-filtro-aceptar">Aceptar</button>
+        <button type="button" class="btn-refresh" data-cancelar>Cancelar</button>
+      </div>`;
+    document.body.appendChild(el);
+    menu.el = el;
+    menu.boton = boton;
+    boton.setAttribute("aria-expanded", "true");
+
+    const buscar = el.querySelector(".eq-filtro-buscar");
+    const lista = el.querySelector(".eq-filtro-lista");
+    const aceptar = el.querySelector(".eq-filtro-aceptar");
+    const visibles = () => {
+      const q = buscar.value.trim().toLowerCase();
+      return q ? valores.filter((v) => (v || VACIAS).toLowerCase().includes(q)) : valores;
+    };
+
+    function dibujarLista() {
+      const vis = visibles();
+      const marcados = vis.filter((v) => seleccion.has(v)).length;
+      const todo = vis.length > 0 && marcados === vis.length;
+      const algunos = marcados > 0 && !todo;
+      lista.innerHTML =
+        (vis.length
+          ? `<label class="eq-filtro-item eq-filtro-todo"><input type="checkbox" data-todo ${todo ? "checked" : ""} /> <span>(Seleccionar todo)</span></label>` +
+            vis
+              .slice(0, MAX_VALORES_LISTA)
+              .map((v) => `<label class="eq-filtro-item"><input type="checkbox" data-v="${valores.indexOf(v)}" ${seleccion.has(v) ? "checked" : ""} /> <span>${escaparHtml(v || VACIAS)}</span><span class="eq-filtro-n">${conteo.get(v)}</span></label>`)
+              .join("")
+          : '<p class="eq-filtro-nota">Ningún valor coincide.</p>') +
+        (vis.length > MAX_VALORES_LISTA ? `<p class="eq-filtro-nota">Se muestran ${MAX_VALORES_LISTA} de ${vis.length} valores. Escribe para buscar.</p>` : "");
+      const casillaTodo = lista.querySelector("[data-todo]");
+      if (casillaTodo) casillaTodo.indeterminate = algunos;
+      // Como en Excel: con búsqueda se queda solo lo que coincide y está marcado.
+      aceptar.disabled = marcados === 0;
+    }
+
+    lista.addEventListener("change", (evento) => {
+      const casilla = evento.target;
+      if (casilla.hasAttribute("data-todo")) {
+        visibles().forEach((v) => (casilla.checked ? seleccion.add(v) : seleccion.delete(v)));
+      } else if (casilla.dataset.v !== undefined) {
+        const v = valores[Number(casilla.dataset.v)];
+        casilla.checked ? seleccion.add(v) : seleccion.delete(v);
+      }
+      dibujarLista();
+    });
+    buscar.addEventListener("input", dibujarLista);
+    buscar.addEventListener("keydown", (evento) => {
+      if (evento.key === "Enter" && !aceptar.disabled) {
+        evento.preventDefault();
+        aplicar();
+      }
+    });
+
+    function aplicar() {
+      const elegidos = buscar.value.trim() ? visibles().filter((v) => seleccion.has(v)) : valores.filter((v) => seleccion.has(v));
+      if (elegidos.length === valores.length) delete filtrosHoja[columna];
+      else filtrosHoja[columna] = new Set(elegidos);
+      cerrarMenuFiltro();
+      renderizarTabla();
+    }
+
+    aceptar.addEventListener("click", aplicar);
+    el.querySelector("[data-cancelar]").addEventListener("click", cerrarMenuFiltro);
+    el.querySelector("[data-quitar]").addEventListener("click", () => {
+      delete filtrosHoja[columna];
+      cerrarMenuFiltro();
+      renderizarTabla();
+    });
+    el.querySelectorAll("[data-orden]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (b.dataset.orden) orden[hoja] = { columna, dir: b.dataset.orden };
+        else delete orden[hoja];
+        cerrarMenuFiltro();
+        renderizarTabla();
+      })
+    );
+
+    dibujarLista();
+
+    // Debajo del botón, sin salirse de la pantalla.
+    const r = boton.getBoundingClientRect();
+    const ancho = el.offsetWidth;
+    el.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - ancho - 8))}px`;
+    const abajo = window.innerHeight - r.bottom - 12;
+    if (abajo >= 280 || abajo >= r.top) {
+      el.style.top = `${r.bottom + 4}px`;
+      el.style.maxHeight = `${Math.max(200, abajo)}px`;
+    } else {
+      el.style.bottom = `${window.innerHeight - r.top + 4}px`;
+      el.style.maxHeight = `${r.top - 12}px`;
+    }
+    buscar.focus();
+  }
+
+  ui.thead.addEventListener("click", (evento) => {
+    const boton = evento.target.closest(".eq-filtro-btn");
+    if (!boton) return;
+    evento.stopPropagation();
+    if (menu.el && menu.boton === boton) return cerrarMenuFiltro();
+    abrirMenuFiltro(Number(boton.dataset.c), boton);
+  });
+  document.addEventListener("mousedown", (evento) => {
+    if (menu.el && !menu.el.contains(evento.target) && !evento.target.closest(".eq-filtro-btn")) cerrarMenuFiltro();
+  });
+  document.addEventListener("keydown", (evento) => {
+    if (evento.key === "Escape" && menu.el) {
+      const boton = menu.boton;
+      cerrarMenuFiltro();
+      if (boton && document.contains(boton)) boton.focus();
+    }
+  });
+  // El menú está fijo en pantalla: si la tabla se mueve, se cierra.
+  window.addEventListener("resize", cerrarMenuFiltro);
+  document.addEventListener(
+    "scroll",
+    (evento) => {
+      if (menu.el && !menu.el.contains(evento.target)) cerrarMenuFiltro();
+    },
+    true
+  );
+
+  ui.quitarFiltros.addEventListener("click", () => {
+    filtros[hojaActiva] = {};
+    delete orden[hojaActiva];
+    cerrarMenuFiltro();
+    renderizarTabla();
+  });
 
   // ----------------------------------------------------------
   // Edición manual (emergencia, solo administrador)
@@ -266,6 +527,7 @@
 
   function elegirHoja(hoja) {
     if (!TITULOS[hoja]) hoja = HOJA_DEVOLUCIONES;
+    cerrarMenuFiltro();
     hojaActiva = hoja;
     ui.pestanas.forEach((boton) => {
       const activa = boton.dataset.hoja === hoja;
