@@ -226,10 +226,16 @@ async function llamarExcel(parametros = {}, cuerpo = null) {
 }
 
 // Pestañas "2025" y "2026" de PRODUCCION.xlsx. Siempre trae lo último del Excel.
-async function cargarDatos() {
-  if (cargando) return; // ignora clics repetidos mientras hay una carga en curso
+// silencioso (en vivo): si falla, se deja lo que había en pantalla.
+let datosPendiente = false;
+async function cargarDatos({ silencioso = false } = {}) {
+  // Si ya hay una carga en curso, se hace otra al terminar (con lo último).
+  if (cargando) {
+    datosPendiente = true;
+    return;
+  }
   cargando = true;
-  el.btnRefrescar.classList.add("is-loading");
+  if (!silencioso) el.btnRefrescar.classList.add("is-loading");
   // La línea de estado solo aparece si hay un error (mientras carga,
   // el ícono del botón "Actualizar" ya gira).
   el.statusLine.hidden = true;
@@ -259,13 +265,19 @@ async function cargarDatos() {
     aplicarFiltrosYRenderizar();
   } catch (error) {
     console.error(error);
-    el.statusLine.textContent =
-      "No se pudieron cargar los datos. (" +
-      error.message + ")";
-    el.statusLine.hidden = false;
+    if (!silencioso || registrosOriginales.length === 0) {
+      el.statusLine.textContent =
+        "No se pudieron cargar los datos. (" +
+        error.message + ")";
+      el.statusLine.hidden = false;
+    }
   } finally {
     cargando = false;
     el.btnRefrescar.classList.remove("is-loading");
+    if (datosPendiente) {
+      datosPendiente = false;
+      cargarDatos({ silencioso: true });
+    }
   }
 }
 
@@ -277,7 +289,6 @@ async function cargarDatos() {
 // automático), se deja la tabla como estaba en vez de mostrar el error.
 let cargandoEntregas = false;
 let entregasPendiente = false;
-let ultimaCargaEntregas = 0;
 
 async function cargarEntregas({ silencioso = false } = {}) {
   // Si ya hay una carga en curso, se hace otra al terminar (con lo último).
@@ -296,7 +307,6 @@ async function cargarEntregas({ silencioso = false } = {}) {
     renderizarEntregasFiltradas();
     // "Equipos encajados" también usa esta pestaña (ver encajadosEnRango).
     if (registrosOriginales.length) aplicarFiltrosYRenderizar();
-    ultimaCargaEntregas = Date.now();
   } catch (error) {
     console.error("No se pudieron cargar los equipos por técnico:", error);
     if (!silencioso || registrosEntregas.length === 0) {
@@ -313,19 +323,87 @@ async function cargarEntregas({ silencioso = false } = {}) {
 }
 
 // ------------------------------------------------------------
-// "Equipos por técnico" EN VIVO
+// TODO EN VIVO (Producción, Reparación y Equipos)
 // ------------------------------------------------------------
-// 1) Al instante: quien abre/cierra equipos desde el dashboard avisa a
-//    las demás pantallas abiertas (Supabase Realtime, canal "broadcast":
-//    no usa ninguna tabla). Cada pantalla aplica el cambio al toque y
-//    luego relee el Excel para confirmarlo.
-// 2) Cada 30 s (solo con la pestaña del navegador a la vista) se relee
-//    el Excel, para captar cambios hechos directamente en él.
-const SEGUNDOS_REFRESCO_ENTREGAS = 30;
+// 1) Al instante: cada vez que la función "produccion" guarda algo en
+//    la base de datos, avisa por Supabase Realtime (canal "catapu-bd")
+//    qué hoja cambió. Cada vista registra con alCambiarBD qué recargar.
+// 2) Respaldo: cada SEGUNDOS_REVISION_EN_VIVO (con la pestaña del
+//    navegador a la vista) se pregunta la versión de los datos; si
+//    cambió y no llegó el aviso, se recarga igual.
+// Con la pestaña del navegador oculta, los avisos se juntan y se
+// aplican al volver.
+// Además, quien abre/cierra equipos avisa a las demás pantallas con lo
+// escaneado (canal "catapu-entregas") para pintarlo antes de releer.
+const CANAL_EN_VIVO = "catapu-bd";
+const SEGUNDOS_REVISION_EN_VIVO = 20;
+const oyentesEnVivo = [];
+let versionConocida = 0;
+let hojasPorAvisar = new Set();
+let todasPorAvisar = false;
+let temporizadorEnVivo = null;
 let canalEntregas = null;
+let canalEnVivo = null;
 
-function iniciarEntregasEnVivo() {
-  if (canalEntregas) return;
+// fn(hojas): hojas = Set con los nombres que cambiaron, o null (no se sabe: todas).
+function alCambiarBD(fn) {
+  oyentesEnVivo.push(fn);
+}
+
+// ¿Cambió alguna de estas hojas?
+function cambioEn(hojas, ...nombres) {
+  return !hojas || nombres.some((n) => hojas.has(n));
+}
+
+function anotarCambioBD(version, hojas) {
+  version = Number(version) || 0;
+  if (version && version <= versionConocida) return; // ya aplicado
+  if (version) versionConocida = version;
+  if (Array.isArray(hojas) && hojas.length) hojas.forEach((h) => hojasPorAvisar.add(h));
+  else todasPorAvisar = true;
+  // Un cierre guarda varias hojas seguidas: se espera un momento y se recarga una vez.
+  clearTimeout(temporizadorEnVivo);
+  temporizadorEnVivo = setTimeout(avisarOyentesEnVivo, 1200);
+}
+
+function avisarOyentesEnVivo() {
+  if (document.hidden) return; // se aplica al volver a la pestaña
+  if (!todasPorAvisar && hojasPorAvisar.size === 0) return;
+  const hojas = todasPorAvisar ? null : new Set(hojasPorAvisar);
+  hojasPorAvisar = new Set();
+  todasPorAvisar = false;
+  oyentesEnVivo.forEach((fn) => {
+    try {
+      fn(hojas);
+    } catch (error) {
+      console.warn("En vivo:", error);
+    }
+  });
+}
+
+let revisandoVersion = false;
+async function revisarVersionBD() {
+  if (revisandoVersion || document.hidden) return;
+  revisandoVersion = true;
+  try {
+    const datos = await llamarExcel(versionConocida ? { accion: "version", desde: versionConocida } : { accion: "version" });
+    const version = Number(datos.version) || 0;
+    if (!versionConocida) versionConocida = version; // primera vez: solo se toma la referencia
+    else if (version > versionConocida) anotarCambioBD(version, datos.hojas);
+  } catch (error) {
+    console.warn("No se pudo revisar si hubo cambios:", error.message);
+  } finally {
+    revisandoVersion = false;
+  }
+}
+
+function iniciarEnVivo() {
+  if (canalEnVivo) return;
+  canalEnVivo = supabaseCliente
+    .channel(CANAL_EN_VIVO)
+    .on("broadcast", { event: "cambio" }, ({ payload }) => anotarCambioBD(payload?.version, payload?.hojas))
+    .subscribe();
+
   canalEntregas = supabaseCliente
     .channel("catapu-entregas")
     .on("broadcast", { event: "cambio" }, ({ payload }) => {
@@ -334,20 +412,23 @@ function iniciarEntregasEnVivo() {
       } catch (error) {
         console.warn("Cambio en vivo no aplicado:", error);
       }
-      // Un momento de margen para que el Excel ya tenga guardado el cambio.
-      setTimeout(() => cargarEntregas({ silencioso: true }), 2000);
     })
     .subscribe();
 
-  setInterval(() => {
-    if (!document.hidden) cargarEntregas({ silencioso: true });
-  }, SEGUNDOS_REFRESCO_ENTREGAS * 1000);
-
-  // Al volver a esta pestaña del navegador, si pasó un rato, se refresca ya.
+  revisarVersionBD();
+  setInterval(revisarVersionBD, SEGUNDOS_REVISION_EN_VIVO * 1000);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && Date.now() - ultimaCargaEntregas > 10_000) cargarEntregas({ silencioso: true });
+    if (document.hidden) return;
+    avisarOyentesEnVivo(); // lo que llegó mientras estaba oculta
+    revisarVersionBD();
   });
 }
+
+// Producción: el resumen (2025/2026) y "Equipos por técnico".
+alCambiarBD((hojas) => {
+  if (cambioEn(hojas, "2025", "2026")) cargarDatos({ silencioso: true });
+  if (cambioEn(hojas, "EQUI. POR TEC.")) cargarEntregas({ silencioso: true });
+});
 
 function avisarCambioEntregas(cuerpo, datos) {
   if (!canalEntregas) return;
@@ -2233,7 +2314,7 @@ const cargadoresDeVista = {
   produccion: () => {
     cargarDatos();
     cargarEntregas();
-    iniciarEntregasEnVivo();
+    iniciarEnVivo();
   },
 };
 

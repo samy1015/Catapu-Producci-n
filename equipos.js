@@ -5,14 +5,12 @@
 // escaparHtml, mapaImeiTaller, MIN_DIGITOS_IMEI_ESCANEO y
 // cargadoresDeVista.
 //
-// "En vivo": mientras esta vista está abierta (y la pestaña del
-// navegador visible), cada SEGUNDOS_EN_VIVO se pregunta a la función si
-// el Excel cambió (manda el eTag que ya tiene). Si no cambió, la
-// respuesta es corta y rápida; si cambió, llega la hoja nueva y se
-// vuelve a dibujar la tabla, sin recargar la página.
+// "En vivo": cuando la base de datos avisa que cambió una hoja (ver
+// alCambiarBD en script.js) y esta vista está abierta, se vuelve a pedir
+// ese grupo de hojas y se redibuja la tabla, sin recargar la página. Al
+// abrir la vista se revisa con el eTag (si nada cambió, no se baja nada).
 // ============================================================
 (function () {
-  const SEGUNDOS_EN_VIVO = 15;
   const MAX_FILAS = 300; // más que esto, se pide usar el buscador
   const CLAVE_HOJA = "catapu-equipos-hoja";
   const HOJA_DEVOLUCIONES = "DEVOLUCIONES";
@@ -642,10 +640,15 @@
   });
   ui.refrescar.addEventListener("click", () => cargarGrupo(grupoDe(hojaActiva), { forzar: true }));
 
-  // En vivo: solo con la vista abierta (al abrir la página se cargan igual, ver abajo).
-  setInterval(() => {
-    if (vistaVisible()) cargarHojas();
-  }, SEGUNDOS_EN_VIVO * 1000);
+  // En vivo (ver alCambiarBD en script.js): se recarga el grupo de la hoja
+  // que cambió. Con la vista cerrada no se baja nada: al abrirla (o al
+  // entrar a una hoja de año) se revisa con el eTag.
+  alCambiarBD((hojas) => {
+    if (!vistaVisible()) return;
+    const cambiados = hojas ? new Set([...hojas].map(grupoDe)) : new Set(["chicas", grupoDe(hojaActiva)]);
+    if (cambiados.has("chicas")) cargarGrupo("chicas");
+    if (grupoDe(hojaActiva) !== "chicas" && cambiados.has(grupoDe(hojaActiva))) cargarGrupo(grupoDe(hojaActiva));
+  });
   document.addEventListener("visibilitychange", () => {
     if (vistaVisible()) cargarHojas();
   });

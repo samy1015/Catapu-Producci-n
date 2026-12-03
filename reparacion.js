@@ -45,11 +45,14 @@
   // ----------------------------------------------------------
   // Carga los datos desde `cobertura`. La usan la carga inicial, el botón
   // Actualizar y los cambios de fecha que salen del rango ya cargado.
-  async function cargarReparaciones() {
+  // silencioso (en vivo): sin "Cargando…" y, si falla, queda lo que había.
+  async function cargarReparaciones({ silencioso = false } = {}) {
     const id = ++idCarga;
-    ui.btn.classList.add("is-loading");
-    ui.status.textContent = "Cargando datos…";
-    ui.status.classList.remove("is-error");
+    if (!silencioso) {
+      ui.btn.classList.add("is-loading");
+      ui.status.textContent = "Cargando datos…";
+      ui.status.classList.remove("is-error");
+    }
 
     try {
       const parametros = { accion: "reparaciones" };
@@ -76,6 +79,7 @@
     } catch (error) {
       if (id !== idCarga) return;
       console.error(error);
+      if (silencioso && registros.length) return;
       ui.status.textContent = "No se pudieron cargar los datos de reparación. (" + error.message + ")";
       ui.status.classList.add("is-error");
     } finally {
@@ -333,4 +337,8 @@
   ui.tecnico.addEventListener("change", renderizar);
 
   cargadoresDeVista.reparacion = () => cargarReparaciones();
+  // En vivo (ver alCambiarBD en script.js): al anotarse una reparación.
+  alCambiarBD((hojas) => {
+    if (cambioEn(hojas, "REPARADOS")) cargarReparaciones({ silencioso: true });
+  });
 })();

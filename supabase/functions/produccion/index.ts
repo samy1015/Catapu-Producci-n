@@ -45,6 +45,8 @@
 // LA BASE DE DATOS MANDA (supabase/bd_primero.sql): todo se lee y se
 // guarda en las tablas; cada cambio queda en cola_excel y se copia al
 // Excel por detrás (procesarCola). Nadie debe editar el Excel a mano.
+//   ?accion=version[&desde=VERSION] -> {version, hojas}: versión de los datos y
+//        hojas que cambiaron desde `desde` (respaldo del "en vivo", ver avisarCambio)
 //   ?accion=recorrido&imeis=IMEI[,IMEI2] -> movimientos de ese equipo en EQUI. POR TEC.,
 //        REPARADOS, DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (para la tarjeta del IMEI)
 //   POST {accion:"registrarDevoluciones", items:[{imei, modelo, observacion}]}
@@ -141,6 +143,7 @@ entorno.serve(async (req: Request) => {
       if (!CORREOS_EDICION.includes(correoDelToken(req))) return responder({ error: "Tu cuenta no tiene permiso para editar." }, 403);
       resultado = accion === "editarCelda" ? await editarCelda(cuerpo) : await agregarFila(cuerpo);
     }
+    else if (accion === "version") resultado = await versionBD(String(p.desde || ""));
     else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""), String(p.hojas || ""));
     else if (accion === "recorrido") resultado = await recorrido(String(p.imeis || ""));
     else if (accion === "registrarDevoluciones") resultado = await registrarDevoluciones(cuerpo);
@@ -1760,10 +1763,45 @@ async function guardar(hoja: string, { actualizar = [], nuevas = [] }: { actuali
   if (cola.length) {
     await bd("cola_excel", { method: "POST", body: cola, prefer: "return=minimal" });
     // El "en vivo" de Equipos ve que cambió algo.
-    await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { version: Date.now() } });
+    const version = Date.now();
+    await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { version } });
+    await avisarCambio([hoja], version);
     procesarColaEnSegundoPlano();
   }
   return filasNuevas;
+}
+
+// ---- En vivo ----
+// Avisa al instante a todos los dashboards abiertos qué hoja cambió
+// (Supabase Realtime, canal "broadcast": no usa tablas). Si el aviso no
+// llega, el dashboard igual lo nota con ?accion=version (cada 20 s).
+const CANAL_EN_VIVO = "catapu-bd";
+async function avisarCambio(hojas: string[], version: number) {
+  try {
+    const resp = await fetch(`${SUPABASE_URL}/realtime/v1/api/broadcast`, {
+      method: "POST",
+      headers: { apikey: SUPABASE_SERVICE_KEY, Authorization: "Bearer " + SUPABASE_SERVICE_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [{ topic: CANAL_EN_VIVO, event: "cambio", payload: { hojas, version } }] }),
+    });
+    if (!resp.ok) console.warn("Aviso en vivo:", resp.status, (await resp.text()).slice(0, 200));
+  } catch (err) {
+    console.warn("Aviso en vivo:", (err as Error).message);
+  }
+}
+
+// Versión actual de los datos y, si se pasa `desde` (una versión
+// anterior), las hojas que cambiaron después (según cola_excel).
+async function versionBD(desde: string) {
+  revisarColaEnSegundoPlano();
+  const version = Number((await bd("sync_estado?clave=eq.anuales&select=version"))?.[0]?.version) || 0;
+  let hojas: string[] = [];
+  const anterior = Number(desde);
+  if (anterior && version > anterior) {
+    const filas: { hoja: string }[] =
+      (await bd(`cola_excel?creado=gt.${enc(new Date(anterior - 5000).toISOString())}&select=hoja&limit=5000`)) || [];
+    hojas = [...new Set(filas.map((f) => f.hoja))];
+  }
+  return { version, hojas };
 }
 
 // ---- Cola hacia el Excel ----
