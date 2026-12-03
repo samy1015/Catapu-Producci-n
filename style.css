@@ -1887,6 +1887,43 @@ main {
   max-width: 100%;
 }
 
+.tk-escaneo-mas-reparacion {
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tk-escaneo-mas-reparacion:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Reparación adicional del mismo equipo: en su propia línea, debajo. */
+.tk-escaneo-extra {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.tk-escaneo-extra-etiqueta {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.tk-escaneo-quitar-extra {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.tk-escaneo-quitar-extra:hover {
+  color: var(--bad);
+}
+
 .tk-mensaje-dropdown {
   position: relative;
   flex: 0 0 auto;

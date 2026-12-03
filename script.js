@@ -1086,7 +1086,7 @@ function opcionesSelect(placeholder, valores, elegido) {
 function renderizarListaEscaneo() {
   el.escaneoLista.hidden = escaneoImeis.length === 0;
   el.escaneoLista.innerHTML = escaneoImeis
-    .map(({ imei, mensaje, destino, mancha, reparacion, detalle, falla, categoria, tecnicoReparacion }, indice) => {
+    .map(({ imei, mensaje, destino, mancha, reparacion, detalle, falla, categoria, tecnicoReparacion, extras }, indice) => {
       const conMensajeYMancha = ESCANEO_CON_MENSAJE_Y_MANCHA.includes(destino);
       const camposCierre =
         escaneoModo === "cerrar"
@@ -1128,7 +1128,22 @@ function renderizarListaEscaneo() {
         </select>
         <select class="tk-escaneo-campo" data-indice="${indice}" data-campo="tecnicoReparacion" aria-label="Técnico que reparó ${escaparHtml(imei)}">
           ${opcionesSelect("Técnico…", tecnicosEscaneo(), tecnicoReparacion)}
-        </select>`
+        </select>
+        <button type="button" class="tk-escaneo-campo tk-escaneo-mas-reparacion" data-indice="${indice}"
+                title="Otra reparación del mismo equipo (puede ser de otro técnico)">+ Reparación</button>
+        ${extras.map((extra, k) => `
+        <div class="tk-escaneo-extra">
+          <span class="tk-escaneo-extra-etiqueta">Reparación ${k + 2}</span>
+          <input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-extra="${k}" data-campo="reparacion"
+                 placeholder="Reparación" value="${escaparHtml(extra.reparacion)}" aria-label="Reparación ${k + 2} de ${escaparHtml(imei)}" />
+          <select class="tk-escaneo-campo" data-indice="${indice}" data-extra="${k}" data-campo="categoria" aria-label="Categoría de la reparación ${k + 2} de ${escaparHtml(imei)}">
+            ${opcionesSelect("Categoría…", ESCANEO_CATEGORIAS_REPARACION, extra.categoria)}
+          </select>
+          <select class="tk-escaneo-campo" data-indice="${indice}" data-extra="${k}" data-campo="tecnico" aria-label="Técnico de la reparación ${k + 2} de ${escaparHtml(imei)}">
+            ${opcionesSelect("Técnico…", tecnicosEscaneo(), extra.tecnico)}
+          </select>
+          <button type="button" class="tk-escaneo-quitar-extra" data-indice="${indice}" data-extra="${k}" aria-label="Quitar la reparación ${k + 2}">✕</button>
+        </div>`).join("")}`
         }`
           : "";
       return `
@@ -1170,7 +1185,10 @@ function agregarImeiEscaneo(valorCrudo) {
 }
 
 function nuevoItemEscaneo(imei) {
-  return { imei, mensaje: [], destino: "Encaje", mancha: false, reparacion: "", detalle: "", falla: "", categoria: "", tecnicoReparacion: "" };
+  return {
+    imei, mensaje: [], destino: "Encaje", mancha: false, reparacion: "", detalle: "", falla: "", categoria: "", tecnicoReparacion: "",
+    extras: [], // reparaciones adicionales: {reparacion, categoria, tecnico}
+  };
 }
 
 // Lista pegada (una por línea, o separada por espacios/comas/punto y coma).
@@ -1285,7 +1303,13 @@ async function aceptarEscaneo() {
       el.escaneoStatus.classList.add("is-error");
       return;
     }
-    const sinCategoria = escaneoImeis.filter((item) => !conDetalle(item) && item.reparacion.trim() && !item.categoria);
+    // Todas las reparaciones de cada equipo (la principal + las agregadas con "+ Reparación").
+    const reparacionesDe = (item) =>
+      conDetalle(item)
+        ? []
+        : [{ reparacion: item.reparacion, categoria: item.categoria, tecnico: item.tecnicoReparacion }, ...item.extras]
+            .filter((r) => r.reparacion.trim());
+    const sinCategoria = escaneoImeis.filter((item) => reparacionesDe(item).some((r) => !r.categoria));
     if (sinCategoria.length) {
       el.escaneoStatus.textContent = `Elige la categoría de la reparación de: ${sinCategoria.map((item) => item.imei).join(", ")}.`;
       el.escaneoStatus.classList.add("is-error");
@@ -1305,6 +1329,9 @@ async function aceptarEscaneo() {
       lote: (mapaImeiTaller.get(item.imei) || {}).lote || "",
       categoria: item.categoria,
       tecnicoReparacion: item.tecnicoReparacion.toUpperCase(),
+      reparaciones: reparacionesDe(item).map((r) => ({
+        reparacion: r.reparacion.trim(), categoria: r.categoria, tecnico: r.tecnico.toUpperCase(),
+      })),
       modelo: (mapaImeiTaller.get(item.imei) || {}).modelo || "",
     }));
     cuerpo.imeis = items;
@@ -2008,6 +2035,23 @@ el.escaneoLista.addEventListener("click", (evento) => {
     quitarImeiEscaneo(Number(quitar.dataset.indice));
     return;
   }
+  const mas = evento.target.closest(".tk-escaneo-mas-reparacion");
+  if (mas) {
+    const item = escaneoImeis[Number(mas.dataset.indice)];
+    if (!item) return;
+    item.extras.push({ reparacion: "", categoria: "", tecnico: "" });
+    renderizarListaEscaneo();
+    const campos = el.escaneoLista.querySelectorAll(`input[data-indice="${mas.dataset.indice}"][data-extra]`);
+    if (campos.length) campos[campos.length - 1].focus();
+    return;
+  }
+  const quitarExtra = evento.target.closest(".tk-escaneo-quitar-extra");
+  if (quitarExtra) {
+    const item = escaneoImeis[Number(quitarExtra.dataset.indice)];
+    if (item) item.extras.splice(Number(quitarExtra.dataset.extra), 1);
+    renderizarListaEscaneo();
+    return;
+  }
   const boton = evento.target.closest(".tk-mensaje-dropdown-boton");
   if (boton) {
     const menu = boton.closest(".tk-mensaje-dropdown");
@@ -2041,7 +2085,7 @@ el.escaneoLista.addEventListener("change", (evento) => {
   const campo = evento.target.closest("select.tk-escaneo-campo");
   if (campo) {
     const item = escaneoImeis[Number(campo.dataset.indice)];
-    if (item) item[campo.dataset.campo] = campo.value;
+    if (item) destinoDelCampo(item, campo)[campo.dataset.campo] = campo.value;
     // El destino cambia qué campos se muestran (Reparación / Observación / Motivo).
     if (campo.dataset.campo === "destino") renderizarListaEscaneo();
   }
@@ -2050,8 +2094,12 @@ el.escaneoLista.addEventListener("input", (evento) => {
   const campo = evento.target.closest("input.tk-escaneo-campo");
   if (!campo) return;
   const item = escaneoImeis[Number(campo.dataset.indice)];
-  if (item) item[campo.dataset.campo] = campo.value;
+  if (item) destinoDelCampo(item, campo)[campo.dataset.campo] = campo.value;
 });
+// Un campo de una reparación agregada (data-extra) escribe en esa reparación.
+function destinoDelCampo(item, campo) {
+  return campo.dataset.extra !== undefined ? item.extras[Number(campo.dataset.extra)] || {} : item;
+}
 // Cierra el desplegable de "Mensaje" al hacer clic fuera de él.
 document.addEventListener("click", (evento) => {
   if (evento.target.closest(".tk-mensaje-dropdown")) return;

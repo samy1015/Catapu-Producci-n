@@ -738,9 +738,13 @@ async function entregas() {
 // ------------------------------------------------------------
 // Escaneo: abrir / cerrar equipos
 // ------------------------------------------------------------
+// Una reparación hecha al equipo (va a REPARADOS). Un equipo puede traer
+// varias (y de técnicos distintos): una fila de REPARADOS por cada una.
+type Reparacion = { reparacion: string; categoria: string; tecnico: string };
 type ItemCierre = {
   imei: string; mensaje: string; destino: string; mancha: string; reparacion: string;
   categoria: string; tecnicoReparacion: string; modelo: string;
+  reparaciones: Reparacion[];
   detalle: string; lote: string; // observación (Pieza) o motivo (Muertos); lote de 2026
   falla: string; // por qué va a reparación (destino Reparación -> hoja REPARACION)
 };
@@ -761,6 +765,10 @@ async function registrarEntregas(c: any) {
         reparacion: t(o?.reparacion),
         categoria: t(o?.categoria), tecnicoReparacion: t(o?.tecnicoReparacion), modelo: t(o?.modelo),
         detalle: t(o?.detalle).toUpperCase(), lote: t(o?.lote), falla: t(o?.falla).toUpperCase(),
+        // Lista de reparaciones; si no viene, la única de reparacion/categoria/tecnicoReparacion.
+        reparaciones: (Array.isArray(o?.reparaciones) ? o.reparaciones : [{ reparacion: o?.reparacion, categoria: o?.categoria, tecnico: o?.tecnicoReparacion }])
+          .map((r: any) => ({ reparacion: t(r?.reparacion), categoria: t(r?.categoria), tecnico: t(r?.tecnico) }))
+          .filter((r: Reparacion) => r.reparacion),
       }))
       .filter((o: ItemCierre) => o.imei);
     if (!items.length) throw new Error("No hay ningún IMEI para procesar.");
@@ -768,7 +776,7 @@ async function registrarEntregas(c: any) {
     // MUERTOS solo va a su hoja (y se cierra en EQUI. POR TEC.): nada de REPARADOS.
     for (const o of items) {
       if (sinTildes(o.destino) !== "ENCAJE") o.mensaje = o.mancha = "";
-      if (sinTildes(o.destino) === "MUERTOS") o.reparacion = "";
+      if (sinTildes(o.destino) === "MUERTOS") o.reparaciones = [];
     }
     return cerrarEquipos(items);
   }
@@ -875,8 +883,11 @@ async function cerrarEquipos(items: ItemCierre[]) {
         tecnicoBateria: conBateria ? tecnico.toUpperCase() : "",
       });
     }
-    // Si no se eligió quién reparó, se asume el técnico que tenía el equipo.
-    if (item.reparacion) reparaciones.push({ item, tecnico: item.tecnicoReparacion || tecnico });
+    // Una fila de REPARADOS por reparación. Si no se eligió quién reparó,
+    // se asume el técnico que tenía el equipo.
+    for (const r of item.reparaciones) {
+      reparaciones.push({ item: { ...item, reparacion: r.reparacion, categoria: r.categoria }, tecnico: r.tecnico || tecnico });
+    }
     const destino = sinTildes(item.destino);
     if (destino === "PIEZA") aPieza.push({ item, tecnico: tecnico.toUpperCase() });
     if (destino === "MUERTOS") aMuertos.push(item);
