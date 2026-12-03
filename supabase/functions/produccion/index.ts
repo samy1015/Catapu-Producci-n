@@ -37,9 +37,14 @@
 //        -> las tablas de DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (texto tal
 //           como se ve), leídas en paralelo. Si el archivo no cambió desde
 //           `etag`, solo {sinCambios:true} (para el "en vivo").
-//   POST {accion:"sincronizarExcel", hoja?} -> copia esa hoja (o todas) del Excel a su tabla
-//        (solo la cuenta administradora; ver supabase/equipos.sql y hojas.sql). Las hojas
-//        ya migradas se sincronizan solas "por detrás" cuando el dashboard lee (máx. 1/min).
+//   POST {accion:"editarCelda", hoja, fila, columna, valor, imeiOriginal} / {accion:"agregarFila", hoja, valores}
+//        -> edición manual de emergencia en Equipos (cuentas de CORREOS_EDICION)
+//   POST {accion:"estadoCola" | "procesarCola" | "descartarConflictos"} -> copia al Excel
+//        (solo la cuenta administradora)
+//
+// LA BASE DE DATOS MANDA (supabase/bd_primero.sql): todo se lee y se
+// guarda en las tablas; cada cambio queda en cola_excel y se copia al
+// Excel por detrás (procesarCola). Nadie debe editar el Excel a mano.
 //   ?accion=recorrido&imeis=IMEI[,IMEI2] -> movimientos de ese equipo en EQUI. POR TEC.,
 //        REPARADOS, DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (para la tarjeta del IMEI)
 //   POST {accion:"registrarDevoluciones", items:[{imei, modelo, observacion}]}
@@ -126,15 +131,15 @@ entorno.serve(async (req: Request) => {
     if (accion === "diagnostico") resultado = await diagnostico();
     else if (accion === "registrarEntregas") resultado = await registrarEntregas(cuerpo);
     else if (accion === "registrarPulidos") resultado = await registrarPulidos(cuerpo);
-    else if (accion === "sincronizarExcel" || accion === "sincronizarAnuales") {
-      if (correoDelToken(req) !== CORREO_ADMIN) return responder({ error: "Solo la cuenta administradora puede sincronizar." }, 403);
-      const hoja = String(cuerpo.hoja || "");
-      if (hoja && !HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
-      resultado = await sincronizarExcel(hoja ? [hoja] : HOJAS_BD_ORDEN, { forzar: true });
+    else if (accion === "estadoCola" || accion === "procesarCola" || accion === "descartarConflictos") {
+      if (correoDelToken(req) !== CORREO_ADMIN) return responder({ error: "Solo la cuenta administradora puede ver la copia al Excel." }, 403);
+      resultado = accion === "estadoCola" ? await estadoCola()
+        : accion === "procesarCola" ? await procesarColaAhora()
+        : await descartarConflictos();
     }
-    else if (accion === "editarCelda") {
+    else if (accion === "editarCelda" || accion === "agregarFila") {
       if (!CORREOS_EDICION.includes(correoDelToken(req))) return responder({ error: "Tu cuenta no tiene permiso para editar." }, 403);
-      resultado = await editarCelda(cuerpo);
+      resultado = accion === "editarCelda" ? await editarCelda(cuerpo) : await agregarFila(cuerpo);
     }
     else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""), String(p.hojas || ""));
     else if (accion === "recorrido") resultado = await recorrido(String(p.imeis || ""));
@@ -414,15 +419,6 @@ async function tamanoYCabecera(libro: string, hoja: string) {
   return { ...tamano, cabecera: (filas[0] || []).map((v) => normalizarCabecera(v).replace(/\s+/g, " ")) };
 }
 
-// Arranca una lectura ya, para usarla más tarde (await). Si falla antes
-// de que alguien la espere, no se cae la función: el error sale recién
-// en el await.
-function adelantar<T>(fn: () => Promise<T>): Promise<T> {
-  const p = fn();
-  p.catch(() => {});
-  return p;
-}
-
 // Lee solo las columnas pedidas (una petición por columna, en paralelo):
 // mucho más liviano que bajar toda la hoja.
 async function leerColumnas(libro: string, hoja: string, indices: number[], filaDesde: number, filaHasta: number) {
@@ -566,7 +562,7 @@ const HOJAS_RESUMEN = ["2025", "2026"];
 async function resumen() {
   // Migrado a la base de datos: se lee de ahí (y se revisa el Excel por detrás).
   if (await migradas(...HOJAS_ANUALES_BD)) {
-    sincronizarEnSegundoPlano();
+    revisarColaEnSegundoPlano();
     return resumenDesdeBD();
   }
   const inicio = Date.now();
@@ -631,7 +627,7 @@ async function buscarPorImei(textoBuscado: string) {
   const buscado = String(textoBuscado).replace(/\s+/g, "");
   if (buscado.length < 4) return { total: 0, filas: [] };
   if (await migradas(...HOJAS_ANUALES_BD)) {
-    sincronizarEnSegundoPlano();
+    revisarColaEnSegundoPlano();
     return buscarPorImeiEnBD(buscado);
   }
 
@@ -707,7 +703,7 @@ async function cabeceraEntregas(libro: string) {
 
 async function entregas() {
   if (await migradas(HOJA_ENTREGAS)) {
-    sincronizarEnSegundoPlano();
+    revisarColaEnSegundoPlano();
     return entregasDesdeBD();
   }
   const inicio = Date.now();
@@ -756,7 +752,7 @@ async function registrarEntregas(c: any) {
   if (c.modo === "abrir") {
     const imeis = lista.map(t).filter(Boolean);
     if (!imeis.length) throw new Error("No hay ningún IMEI para procesar.");
-    return conSesion((libro) => abrirEquipos(libro, imeis, t(c.tecnico), t(c.categoria)));
+    return abrirEquipos(imeis, t(c.tecnico), t(c.categoria));
   }
   if (c.modo === "cerrar") {
     const items: ItemCierre[] = lista
@@ -774,7 +770,7 @@ async function registrarEntregas(c: any) {
       if (sinTildes(o.destino) !== "ENCAJE") o.mensaje = o.mancha = "";
       if (sinTildes(o.destino) === "MUERTOS") o.reparacion = "";
     }
-    return conSesion((libro) => cerrarEquipos(libro, items));
+    return cerrarEquipos(items);
   }
   throw new Error(`Modo desconocido: "${c.modo}".`);
 }
@@ -785,84 +781,58 @@ function imeiCelda(imei: string): Celda {
   return /^\d{1,15}$/.test(imei) ? Number(imei) : imei;
 }
 
-async function abrirEquipos(libro: string, imeis: string[], tecnico: string, categoria: string) {
+const FMT_FECHA = "dd/mm/yyyy";
+const FMT_FECHA_TABLA = "d/m/yyyy"; // el de las tablas (DEVOLUCIONES, PIEZA, MUERTOS, REPARACION)
+const FMT_HORA = "HH:mm";
+const FMT_IMEI = "0";
+
+async function abrirEquipos(imeis: string[], tecnico: string, categoria: string) {
   if (!tecnico) throw new Error("Falta elegir el técnico.");
   if (!categoria) throw new Error("Falta elegir el origen.");
 
-  const { cabecera, ultimaFila, ultimaColumna } = await cabeceraEntregas(libro);
-  const col = (n: string) => indiceObligatorio(cabecera, n, HOJA_ENTREGAS);
+  const cabecera = await cabeceraBD(HOJA_ENTREGAS);
+  const col = columnaDe(cabecera, HOJA_ENTREGAS);
   const iFecha = col("FECHA"), iHora = col("HORA"), iImei = col("IMEI");
   const iTecnico = col("TECNICO"), iEstado = col("ESTADO");
   // El origen elegido en el escaneo (Lote/Reparación/Garantia) va en la
   // columna ORIGEN, si existe; si no, no se anota.
-  const iOrigen = cabecera.indexOf("ORIGEN");
+  const iOrigen = indiceEnCabecera(cabecera, "ORIGEN");
 
   const ahora = ahoraSerial();
-  const valores: Celda[][] = [];
-  const formatos: (string | null)[][] = [];
-  imeis.forEach((imei) => {
-    const fila: Celda[] = new Array(ultimaColumna).fill(null);
-    const formato: (string | null)[] = new Array(ultimaColumna).fill(null);
-    fila[iFecha] = Math.floor(ahora); formato[iFecha] = "dd/mm/yyyy";
-    fila[iHora] = ahora - Math.floor(ahora); formato[iHora] = "HH:mm";
-    fila[iImei] = imeiCelda(imei); formato[iImei] = "0";
-    fila[iTecnico] = tecnico.toUpperCase();
-    if (iOrigen !== -1) fila[iOrigen] = categoria.toUpperCase();
-    fila[iEstado] = "ABIERTO";
-    valores.push(fila);
-    formatos.push(formato);
+  const hoy = Math.floor(ahora);
+  await guardar(HOJA_ENTREGAS, {
+    nuevas: imeis.map((imei) => {
+      const valores: Valores = {
+        [iFecha]: hoy, [iHora]: ahora - hoy, [iImei]: imeiCelda(imei),
+        [iTecnico]: tecnico.toUpperCase(), [iEstado]: "ABIERTO",
+      };
+      if (iOrigen !== -1) valores[iOrigen] = categoria.toUpperCase();
+      return { valores, formatos: { [iFecha]: FMT_FECHA, [iHora]: FMT_HORA, [iImei]: FMT_IMEI } };
+    }),
   });
-
-  await escribirFilasNuevas(libro, HOJA_ENTREGAS, ultimaFila + 1, ultimaColumna, valores, formatos);
   return { ok: true, agregados: imeis.length };
 }
 
-// Un solo PATCH para todo el bloque. En Graph, una celda con null en
-// "values"/"numberFormat" se deja tal cual: así no se pisan fórmulas ni
-// otras columnas (como "#").
-async function escribirFilasNuevas(
-  libro: string, hoja: string, filaInicio: number, ancho: number,
-  valores: Celda[][], formatos: (string | null)[][],
-) {
-  const filaFin = filaInicio + valores.length - 1;
-  await escribirRango(libro, hoja, `A${filaInicio}:${letraColumna(ancho)}${filaFin}`, valores, formatos);
-  // También en la base de datos (si esa hoja ya está migrada).
-  await reflejarEnBD(hoja, new Map(valores.map((v, i) => [filaInicio + i, v])), 0).catch(avisarFalloReflejo);
-}
+async function cerrarEquipos(items: ItemCierre[]) {
+  const cabecera = await cabeceraBD(HOJA_ENTREGAS);
+  const col = columnaDe(cabecera, HOJA_ENTREGAS);
+  const iEstado = col("ESTADO"), iFechaC = col("FECHA C."), iHoraC = col("HORA C.");
+  col("IMEI");
+  col("TECNICO");
+  const iMensaje = indiceEnCabecera(cabecera, "MENSAJE"), iDestino = indiceEnCabecera(cabecera, "DESTINO");
 
-async function cerrarEquipos(libro: string, items: ItemCierre[]) {
-  // Cada llamada a Excel tarda ~3 s, así que todo lo que hay que LEER de
-  // las otras hojas se pide ya, en paralelo con "EQUI. POR TEC.". Se
-  // decide con lo que trae el escaneo (si un equipo resulta no ser de
-  // LOTE, se leyó "% BATERIA" de más, no pasa nada). Las escrituras sí
-  // van una por una (Excel rechaza escrituras simultáneas).
-  const destinos = items.map((i) => sinTildes(i.destino));
-  const colsTaller = columnasTaller(
-    destinos.includes("ENCAJE"), items.some((i) => i.mensaje), items.some((i) => i.mancha),
-    true, // la batería depende del ORIGEN (LOTE), que se sabe recién al leer EQUI: se lee siempre
-  );
-  const lecturaTaller = colsTaller.columnas.length
-    ? adelantar(() => leerTallerPorImei(libro, colsTaller.columnas, colsTaller.leer))
-    : undefined;
-  const lecturaReparados = items.some((i) => i.reparacion) ? adelantar(() => cabeceraReparados(libro)) : undefined;
-  const lecturaPieza = destinos.includes("PIEZA") ? adelantar(() => leerTabla(libro, HOJA_PIEZA)) : undefined;
-  const lecturaMuertos = destinos.includes("MUERTOS") ? adelantar(() => leerTabla(libro, HOJA_MUERTOS)) : undefined;
-  const lecturaReparacion = destinos.includes("REPARACION") ? adelantar(() => leerTabla(libro, HOJA_REPARACION)) : undefined;
+  // Filas de estos IMEI en EQUI. POR TEC., la más reciente primero.
+  const imeis = [...new Set(items.map((i) => i.imei))];
+  const filasEqui: { fila: number; imei: string; estado: string; tecnico: string; origen: string }[] =
+    (await bd(
+      `entregas?hoja=eq.${enc(HOJA_ENTREGAS)}&imei=in.(${listaPostgrest(imeis)})` +
+        `&select=fila,imei,estado,tecnico,origen&order=fila.desc`,
+    )) || [];
 
-  const { filaCabecera, cabecera, ultimaFila } = await cabeceraEntregas(libro);
-  const col = (n: string) => indiceObligatorio(cabecera, n, HOJA_ENTREGAS);
-  const iImei = col("IMEI"), iEstado = col("ESTADO"), iFechaC = col("FECHA C."), iHoraC = col("HORA C.");
-  const iTecnico = col("TECNICO");
-  const iMensaje = cabecera.indexOf("MENSAJE"), iDestino = cabecera.indexOf("DESTINO");
-
-  const iOrigen = cabecera.indexOf("ORIGEN");
-  const [colImei, colEstado, colTecnico, colOrigen = []] = await leerColumnas(
-    libro, HOJA_ENTREGAS, [iImei, iEstado, iTecnico, ...(iOrigen === -1 ? [] : [iOrigen])], filaCabecera + 1, ultimaFila,
-  );
   // Lo que además se anota en la pestaña "2026" (ver anotarEnTaller).
   const paraTaller: EquipoTaller[] = [];
-
   const ahora = ahoraSerial();
+  const hoy = Math.floor(ahora);
   const cerrados: string[] = [];
   const noEncontrados: string[] = [];
   const reparaciones: { item: ItemCierre; tecnico: string }[] = [];
@@ -870,34 +840,26 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
   const aMuertos: ItemCierre[] = [];
   const aReparacion: { item: ItemCierre; tecnico: string }[] = [];
   const yaCerradas = new Set<number>();
-  const usadas = [iEstado, iFechaC, iHoraC, iMensaje, iDestino].filter((i) => i !== -1);
-  const colMin = Math.min(...usadas), colMax = Math.max(...usadas);
-  const ancho = colMax - colMin + 1;
-  const cambios = new Map<number, Celda[]>(); // fila de Excel -> valores (colMin..colMax)
+  const cierres: Cambio[] = [];
 
   for (const item of items) {
-    // De abajo hacia arriba: la fila ABIERTO más reciente con ese IMEI.
-    let r = colImei.length - 1;
-    for (; r >= 0; r--) {
-      if (yaCerradas.has(r)) continue;
-      if (texto(colImei[r]) === item.imei && texto(colEstado[r]).toUpperCase() === "ABIERTO") break;
-    }
-    if (r < 0) {
+    // La fila ABIERTO más reciente con ese IMEI.
+    const r = filasEqui.find(
+      (f) => !yaCerradas.has(f.fila) && texto(f.imei) === item.imei && texto(f.estado).toUpperCase() === "ABIERTO",
+    );
+    if (!r) {
       noEncontrados.push(item.imei);
       continue;
     }
-    yaCerradas.add(r);
-    const valores: Celda[] = new Array(ancho).fill(null);
-    const poner = (i: number, valor: Celda) => (valores[i - colMin] = valor);
-    poner(iEstado, "CERRADO");
-    poner(iFechaC, Math.floor(ahora));
-    poner(iHoraC, ahora - Math.floor(ahora));
-    if (iMensaje !== -1 && item.mensaje) poner(iMensaje, item.mensaje);
-    if (iDestino !== -1 && item.destino) poner(iDestino, item.destino.toUpperCase());
-    cambios.set(filaCabecera + 1 + r, valores);
+    yaCerradas.add(r.fila);
+    const valores: Valores = { [iEstado]: "CERRADO", [iFechaC]: hoy, [iHoraC]: ahora - hoy };
+    if (iMensaje !== -1 && item.mensaje) valores[iMensaje] = item.mensaje;
+    if (iDestino !== -1 && item.destino) valores[iDestino] = item.destino.toUpperCase();
+    cierres.push({ fila: r.fila, valores, formatos: { [iFechaC]: FMT_FECHA, [iHoraC]: FMT_HORA } });
 
     cerrados.push(item.imei);
-    const esLote = sinTildes(texto(colOrigen[r])) === "LOTE";
+    const tecnico = texto(r.tecnico);
+    const esLote = sinTildes(texto(r.origen)) === "LOTE";
     const esLoteEncaje = esLote && sinTildes(item.destino) === "ENCAJE";
     // Batería en "2026" solo si el origen es LOTE, con cualquier destino
     // menos MUERTOS (con ENCAJE ya la anota el chequeo), con el técnico que
@@ -907,29 +869,24 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
     if (esLoteEncaje || conBateria || item.mensaje || item.mancha) {
       paraTaller.push({
         imei: item.imei,
-        tecnicoChequeo: esLoteEncaje ? texto(colTecnico[r]).toUpperCase() : "",
+        tecnicoChequeo: esLoteEncaje ? tecnico.toUpperCase() : "",
         mensaje: item.mensaje,
         mancha: item.mancha,
-        tecnicoBateria: conBateria ? texto(colTecnico[r]).toUpperCase() : "",
+        tecnicoBateria: conBateria ? tecnico.toUpperCase() : "",
       });
     }
     // Si no se eligió quién reparó, se asume el técnico que tenía el equipo.
-    if (item.reparacion) reparaciones.push({ item, tecnico: item.tecnicoReparacion || texto(colTecnico[r]) });
+    if (item.reparacion) reparaciones.push({ item, tecnico: item.tecnicoReparacion || tecnico });
     const destino = sinTildes(item.destino);
-    if (destino === "PIEZA") aPieza.push({ item, tecnico: texto(colTecnico[r]).toUpperCase() });
+    if (destino === "PIEZA") aPieza.push({ item, tecnico: tecnico.toUpperCase() });
     if (destino === "MUERTOS") aMuertos.push(item);
-    if (destino === "REPARACION") aReparacion.push({ item, tecnico: texto(colTecnico[r]).toUpperCase() });
+    if (destino === "REPARACION") aReparacion.push({ item, tecnico: tecnico.toUpperCase() });
   }
 
-  // FECHA C./HORA C. reciben su formato (es el de toda la columna).
-  await escribirFilasSueltas(libro, HOJA_ENTREGAS, cambios, colMin, ancho, {
-    [iFechaC - colMin]: "dd/mm/yyyy",
-    [iHoraC - colMin]: "HH:mm",
-  });
+  if (cierres.length) await guardar(HOJA_ENTREGAS, { actualizar: cierres });
+  if (reparaciones.length) await anotarReparaciones(reparaciones);
 
-  if (reparaciones.length) await anotarReparaciones(libro, reparaciones, lecturaReparados);
-
-  // PIEZA y MUERTOS: el cierre ya quedó guardado; si fallan, solo se avisa.
+  // PIEZA, MUERTOS y REPARACION: el cierre ya quedó guardado; si fallan, solo se avisa.
   const intentar = async (fn: () => Promise<number>) => {
     try {
       return await fn();
@@ -937,18 +894,16 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
       return { error: (err as Error).message };
     }
   };
-  const piezas = aPieza.length ? await intentar(() => anotarPiezas(libro, aPieza, lecturaPieza)) : 0;
-  const muertos = aMuertos.length ? await intentar(() => anotarMuertos(libro, aMuertos, lecturaMuertos)) : 0;
-  const enReparacion = aReparacion.length
-    ? await intentar(() => anotarEnReparacion(libro, aReparacion, lecturaReparacion))
-    : 0;
+  const piezas = aPieza.length ? await intentar(() => anotarPiezas(aPieza)) : 0;
+  const muertos = aMuertos.length ? await intentar(() => anotarMuertos(aMuertos)) : 0;
+  const enReparacion = aReparacion.length ? await intentar(() => anotarEnReparacion(aReparacion)) : 0;
 
   // Lo de "2026" va al final y aparte: si falla, el cierre ya quedó
   // guardado y solo se avisa.
   let taller: Awaited<ReturnType<typeof anotarEnTaller>> | { error: string } | null = null;
   if (paraTaller.length) {
     try {
-      taller = await anotarEnTaller(libro, paraTaller, lecturaTaller);
+      taller = await anotarEnTaller(paraTaller);
     } catch (err) {
       taller = { error: (err as Error).message };
     }
@@ -957,7 +912,7 @@ async function cerrarEquipos(libro: string, items: ItemCierre[]) {
 }
 
 function sinTildes(v: string) {
-  return v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase();
+  return v.normalize("NFD").replace(/[̀-ͯ]/g, "").trim().toUpperCase();
 }
 
 // "% BATERIA" como número 0–100. Acepta 89, 0.89 (celda con formato %)
@@ -982,55 +937,26 @@ function porcentajeBateria(v: Celda): number | null {
 // - Si es de LOTE con otro destino (tecnicoBateria no vacío): la misma regla de batería de
 //   arriba, con el técnico que tenía el equipo (no se anota chequeo).
 type EquipoTaller = { imei: string; tecnicoChequeo: string; mensaje: string; mancha: string; tecnicoBateria: string };
-const COLUMNAS_CHEQUEO_TALLER = ["% BATERIA", "FECHA CAMBIO BATERIA", "BATERIA", "FECHA DE CHEQUEO", "CHEQUEO"];
+const COLUMNAS_FECHA_TALLER = ["FECHA CAMBIO BATERIA", "FECHA DE CHEQUEO"];
 
-// Columnas de "2026" que hacen falta para estos equipos (y cuáles leer).
-function columnasTaller(hayChequeos: boolean, hayMensajes: boolean, hayManchas: boolean, hayBaterias: boolean) {
-  return {
-    columnas: [
-      ...(hayChequeos ? COLUMNAS_CHEQUEO_TALLER : []),
-      ...(hayBaterias && !hayChequeos ? ["% BATERIA", "FECHA CAMBIO BATERIA", "BATERIA"] : []),
-      ...(hayMensajes ? ["MENSAJE"] : []),
-      ...(hayManchas ? ["MANCHA DE CAMARA"] : []),
-    ],
-    leer: hayChequeos || hayBaterias ? ["% BATERIA"] : [],
-  };
-}
-
-// `lectura`: la lectura de "2026" ya empezada (cerrarEquipos la adelanta
-// en paralelo con la de "EQUI. POR TEC."); debe incluir estas columnas.
-async function anotarEnTaller(
-  libro: string, equipos: EquipoTaller[],
-  lectura?: ReturnType<typeof leerTallerPorImei>,
-) {
+async function anotarEnTaller(equipos: EquipoTaller[]) {
+  const hoja = HOJA_TALLER;
   const hayChequeos = equipos.some((e) => e.tecnicoChequeo);
-  const hayMensajes = equipos.some((e) => e.mensaje);
-  const hayManchas = equipos.some((e) => e.mancha);
   const hayBaterias = equipos.some((e) => e.tecnicoBateria);
-  const { columnas, leer } = columnasTaller(hayChequeos, hayMensajes, hayManchas, hayBaterias);
-  const { indice, valores: leidos, filaPorImei } = await (lectura ?? leerTallerPorImei(libro, columnas, leer));
-
-  const usadas = columnas.filter((n) => n !== "% BATERIA").map((n) => indice[n]);
-  const colMin = Math.min(...usadas), ancho = Math.max(...usadas) - colMin + 1;
-  const poner = (fila: Celda[], columna: string, valor: Celda) => (fila[indice[columna] - colMin] = valor);
-  // Según "% BATERIA": 90% o más -> "PASA" (sin fecha); menos -> fecha de
-  // hoy + técnico; vacío -> no se toca (se avisa). true si se anotó.
-  const anotarBateria = (fila: Celda[], r: number, imei: string, tecnico: string) => {
-    const pct = porcentajeBateria(leidos["% BATERIA"][r]);
-    if (pct === null) {
-      sinPorcentaje.push(imei);
-      return false;
-    }
-    if (pct >= 90) poner(fila, "BATERIA", "PASA");
-    else {
-      poner(fila, "FECHA CAMBIO BATERIA", hoy);
-      poner(fila, "BATERIA", tecnico);
-    }
-    return true;
-  };
+  const columnas = [
+    ...(hayChequeos ? ["FECHA DE CHEQUEO", "CHEQUEO"] : []),
+    ...(hayChequeos || hayBaterias ? ["FECHA CAMBIO BATERIA", "BATERIA"] : []),
+    ...(equipos.some((e) => e.mensaje) ? ["MENSAJE"] : []),
+    ...(equipos.some((e) => e.mancha) ? ["MANCHA DE CAMARA"] : []),
+  ];
+  const cabecera = await cabeceraBD(hoja);
+  const col = columnaDe(cabecera, hoja);
+  const indice: Record<string, number> = {};
+  for (const n of columnas) indice[n] = col(n);
+  const filaPorImei = await filasTallerPorImei(equipos.map((e) => e.imei));
 
   const hoy = Math.floor(ahoraSerial());
-  const cambios = new Map<number, Celda[]>();
+  const cambios = new Map<number, Valores>();
   const anotados: string[] = [];
   const mensajes: string[] = [];
   const manchas: string[] = [];
@@ -1039,77 +965,76 @@ async function anotarEnTaller(
   const sinPorcentaje: string[] = [];
 
   for (const { imei, tecnicoChequeo, mensaje, mancha, tecnicoBateria } of equipos) {
-    const r = filaPorImei.get(imei);
-    if (r === undefined) {
+    const equipo = filaPorImei.get(imei);
+    if (!equipo) {
       noEstan.push(imei);
       continue;
     }
     // Si el mismo IMEI vino dos veces, se sigue sobre lo ya preparado.
-    const fila = cambios.get(r + 2) || new Array(ancho).fill(null);
+    const valores = cambios.get(equipo.fila) || {};
+    const poner = (columna: string, valor: Celda) => (valores[indice[columna]] = valor);
+    // Según "% BATERIA": 90% o más -> "PASA" (sin fecha); menos -> fecha de
+    // hoy + técnico; vacío -> no se toca (se avisa). true si se anotó.
+    const anotarBateria = (tecnico: string) => {
+      const pct = porcentajeBateria(equipo.bateria_pct);
+      if (pct === null) {
+        sinPorcentaje.push(imei);
+        return false;
+      }
+      if (pct >= 90) poner("BATERIA", "PASA");
+      else {
+        poner("FECHA CAMBIO BATERIA", hoy);
+        poner("BATERIA", tecnico);
+      }
+      return true;
+    };
 
     if (tecnicoChequeo) {
-      poner(fila, "FECHA DE CHEQUEO", hoy);
-      poner(fila, "CHEQUEO", tecnicoChequeo);
-      anotarBateria(fila, r, imei, tecnicoChequeo);
+      poner("FECHA DE CHEQUEO", hoy);
+      poner("CHEQUEO", tecnicoChequeo);
+      anotarBateria(tecnicoChequeo);
       anotados.push(imei);
     }
-
     if (mensaje) {
-      poner(fila, "MENSAJE", mensaje);
+      poner("MENSAJE", mensaje);
       mensajes.push(imei);
     }
     if (mancha) {
-      poner(fila, "MANCHA DE CAMARA", mancha);
+      poner("MANCHA DE CAMARA", mancha);
       manchas.push(imei);
     }
-    if (tecnicoBateria && anotarBateria(fila, r, imei, tecnicoBateria)) baterias.push(imei);
-    cambios.set(r + 2, fila);
+    if (tecnicoBateria && anotarBateria(tecnicoBateria)) baterias.push(imei);
+    cambios.set(equipo.fila, valores);
   }
 
   if (cambios.size) {
-    const formatos: Record<number, string> = {};
-    if (hayChequeos || hayBaterias) formatos[indice["FECHA CAMBIO BATERIA"] - colMin] = "dd/mm/yyyy";
-    if (hayChequeos) formatos[indice["FECHA DE CHEQUEO"] - colMin] = "dd/mm/yyyy";
-    await escribirFilasSueltas(libro, HOJA_TALLER, cambios, colMin, ancho, formatos);
+    const actualizar: Cambio[] = [...cambios].map(([fila, valores]) => {
+      const formatos: Formatos = {};
+      for (const n of COLUMNAS_FECHA_TALLER) if (indice[n] !== undefined && valores[indice[n]] !== undefined) formatos[indice[n]] = FMT_FECHA;
+      return { fila, valores, formatos };
+    });
+    await guardar(hoja, { actualizar });
   }
   return { anotados, mensajes, manchas, baterias, noEstan, sinPorcentaje };
 }
 
-// Escribe filas que no están juntas (fila de Excel -> valores desde
-// colMin, `ancho` columnas). En vez de una escritura por fila, agrupa
-// las filas cercanas en bloques y cada bloque va en una sola escritura:
-// las filas del medio que no se tocan van en null (Graph las deja como
-// están). `formatos` ({posición en el bloque: formato}) se aplica a esas
-// columnas en todo el bloque (es el formato de toda la columna).
-async function escribirFilasSueltas(
-  libro: string, hoja: string, cambios: Map<number, Celda[]>, colMin: number, ancho: number,
-  formatos: Record<number, string>,
-) {
-  const filas = [...cambios.keys()].sort((a, b) => a - b);
-  const bloques: number[][] = [];
+// Pestaña "2026": IMEI -> su fila (la más de abajo, la más reciente;
+// busca en "IMEI" e "IMEI 2"), con lo que hace falta de ella.
+type FilaTaller = { fila: number; bateria_pct: number | null; pulidor: string | null; modelo: string | null };
+async function filasTallerPorImei(imeis: string[]) {
+  const mapa = new Map<string, FilaTaller>();
+  const buscados = [...new Set(imeis.filter(Boolean))];
+  if (!buscados.length) return mapa;
+  const lista = listaPostgrest(buscados);
+  const filas: (FilaTaller & { imei: string | null; imei2: string | null })[] =
+    (await bd(
+      `equipos?hoja=eq.${enc(HOJA_TALLER)}&or=(imei.in.(${lista}),imei2.in.(${lista}))` +
+        `&select=fila,imei,imei2,bateria_pct,pulidor,modelo&order=fila.asc`,
+    )) || [];
   for (const f of filas) {
-    const actual = bloques[bloques.length - 1];
-    if (actual && f - actual[0] < 500) actual.push(f);
-    else bloques.push([f]);
+    for (const i of [f.imei, f.imei2]) if (i && buscados.includes(i)) mapa.set(i, f); // la de más abajo gana
   }
-  for (const bloque of bloques) {
-    const desde = bloque[0], hasta = bloque[bloque.length - 1];
-    const valores: Celda[][] = [];
-    const formatosBloque: (string | null)[][] = [];
-    for (let f = desde; f <= hasta; f++) {
-      valores.push(cambios.get(f) || new Array(ancho).fill(null));
-      const formato: (string | null)[] = new Array(ancho).fill(null);
-      for (const [j, fmt] of Object.entries(formatos)) formato[Number(j)] = fmt;
-      formatosBloque.push(formato);
-    }
-    // Una escritura a la vez: Excel en línea rechaza escrituras simultáneas al mismo archivo.
-    await escribirRango(
-      libro, hoja, `${letraColumna(colMin + 1)}${desde}:${letraColumna(colMin + ancho)}${hasta}`,
-      valores, formatosBloque,
-    );
-  }
-  // También en la base de datos (si esa hoja ya está migrada).
-  await reflejarEnBD(hoja, cambios, colMin).catch(avisarFalloReflejo);
+  return mapa;
 }
 
 // ------------------------------------------------------------
@@ -1120,212 +1045,117 @@ async function registrarPulidos(c: any) {
   if (!pulidor) throw new Error("Falta elegir quién pulió.");
   const imeis = [...new Set((Array.isArray(c.imeis) ? c.imeis : []).map((v: unknown) => String(v ?? "").trim()).filter(Boolean))] as string[];
   if (!imeis.length) throw new Error("No hay ningún IMEI para procesar.");
-  return conSesion((libro) => pulirEquipos(libro, imeis, pulidor));
+  return pulirEquipos(imeis, pulidor);
 }
 
-// Pestaña "2026": ubica las columnas pedidas (obligatorias), lee las de
-// `leer` y arma IMEI -> fila (la más de abajo, la más reciente; busca en
-// "IMEI" e "IMEI 2"). Las filas de `filaPorImei` y de `valores` empiezan
-// en 0 = fila 2 del Excel.
-async function leerTallerPorImei(libro: string, columnas: string[], leer: string[]) {
+async function pulirEquipos(imeis: string[], pulidor: string) {
   const hoja = HOJA_TALLER;
-  const { ultimaFila, cabecera } = await tamanoYCabecera(libro, hoja);
-  const indice: Record<string, number> = {};
-  for (const n of columnas) indice[n] = indiceObligatorio(cabecera, n, hoja);
-  const indicesImei = cabecera.map((n, i) => (n === "IMEI" || n === "IMEI 2" ? i : -1)).filter((i) => i !== -1);
-  if (!indicesImei.length) throw new Error(`Falta la columna "IMEI" en la pestaña "${hoja}".`);
-
-  const leidas = await leerColumnas(libro, hoja, [...leer.map((n) => indice[n]), ...indicesImei], 2, ultimaFila);
-  const valores: Record<string, Celda[]> = {};
-  leer.forEach((n, j) => (valores[n] = leidas[j]));
-  const filaPorImei = new Map<string, number>();
-  leidas.slice(leer.length).forEach((col) =>
-    col.forEach((v, r) => {
-      const imei = texto(v);
-      if (imei && (filaPorImei.get(imei) ?? -1) < r) filaPorImei.set(imei, r);
-    })
-  );
-  return { indice, valores, filaPorImei };
-}
-
-async function pulirEquipos(libro: string, imeis: string[], pulidor: string) {
-  const hoja = HOJA_TALLER;
-  const { indice, valores: leidos, filaPorImei } = await leerTallerPorImei(libro, ["PULIDOR", "FECHA DE PULIDO"], ["PULIDOR"]);
-  const iPulidor = indice["PULIDOR"], iFecha = indice["FECHA DE PULIDO"];
-  const colPulidor = leidos["PULIDOR"];
+  const cabecera = await cabeceraBD(hoja);
+  const col = columnaDe(cabecera, hoja);
+  const iPulidor = col("PULIDOR"), iFecha = col("FECHA DE PULIDO");
+  const filaPorImei = await filasTallerPorImei(imeis);
 
   const hoy = Math.floor(ahoraSerial());
-  const colMin = Math.min(iPulidor, iFecha), ancho = Math.abs(iPulidor - iFecha) + 1;
-  const cambios = new Map<number, Celda[]>();
+  const cambios = new Map<number, Cambio>();
   const pulidos: string[] = [];
   const noEncontrados: string[] = [];
   const yaPulidos: { imei: string; pulidor: string }[] = [];
 
   for (const imei of imeis) {
-    const r = filaPorImei.get(imei);
-    if (r === undefined) {
+    const equipo = filaPorImei.get(imei);
+    if (!equipo) {
       noEncontrados.push(imei);
       continue;
     }
     // Si ya tiene pulidor, no se pisa: se avisa.
-    const anterior = texto(colPulidor[r]);
+    const anterior = texto(equipo.pulidor);
     if (anterior) {
       yaPulidos.push({ imei, pulidor: anterior });
       continue;
     }
-    const valores: Celda[] = new Array(ancho).fill(null);
-    valores[iPulidor - colMin] = pulidor;
-    valores[iFecha - colMin] = hoy;
-    cambios.set(r + 2, valores);
+    cambios.set(equipo.fila, { fila: equipo.fila, valores: { [iPulidor]: pulidor, [iFecha]: hoy }, formatos: { [iFecha]: FMT_FECHA } });
     pulidos.push(imei);
   }
 
-  if (cambios.size) await escribirFilasSueltas(libro, hoja, cambios, colMin, ancho, { [iFecha - colMin]: "dd/mm/yyyy" });
+  if (cambios.size) await guardar(hoja, { actualizar: [...cambios.values()] });
   return { ok: true, pulidos, noEncontrados, yaPulidos };
 }
 
 // ------------------------------------------------------------
-// PIEZA y MUERTOS (tablas de Excel)
+// PIEZA, MUERTOS, REPARACION y DEVOLUCIONES (tablas de Excel)
 // ------------------------------------------------------------
-// Agrega filas al final de la (primera) tabla de la hoja, así la tabla
-// crece sola y mantiene su formato. `armar` llena `fila` (vacía, del
-// ancho de la tabla) usando `col("NOMBRE")` para ubicar columnas; recibe
-// también la fila de Excel donde va a quedar y los valores actuales de
-// la tabla. `formatos`: {nombre de columna: formato}.
-// Primera tabla de la hoja: su ruta y su rango (cabecera + datos).
-async function leerTabla(libro: string, hoja: string) {
-  const tablas = await graph(`${rutaHoja(libro, hoja)}/tables?$select=name`);
-  const tabla = tablas.value?.[0]?.name;
-  if (!tabla) throw new Error(`La pestaña "${hoja}" no tiene una tabla de Excel.`);
-  const base = `${rutaHoja(libro, hoja)}/tables/${encodeURIComponent(tabla)}`;
-  const rango = await graph(`${base}/range?$select=address,values`);
-  return { base, rango };
-}
-
-async function agregarATabla(
-  libro: string, hoja: string, cantidad: number,
-  armar: (fila: Celda[], col: (...nombres: string[]) => number, filaExcel: number, i: number) => void,
+// Filas nuevas al final de la hoja. `armar` llena `valores` usando
+// `col("NOMBRE")` para ubicar columnas. N° (si la hoja lo tiene) sigue
+// al mayor que ya hay. `formatos`: {nombre de columna: formato}.
+async function agregarFilas(
+  hoja: string, cantidad: number,
+  armar: (valores: Valores, col: (...nombres: string[]) => number, i: number) => void,
   formatos: Record<string, string>,
-  lectura = leerTabla(libro, hoja),
 ) {
-  const { base, rango } = await lectura;
-  const m = String(rango.address).match(/!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/);
-  if (!m) throw new Error(`No se entiende el rango de la tabla de "${hoja}".`);
-  const colInicio = numeroColumna(m[1]), filaCabecera = Number(m[2]), filaFin = Number(m[4]);
-  const [cabeceraCruda, ...datos] = rango.values as Celda[][];
-  const cabecera = cabeceraCruda.map((v) => normalizarCabecera(v).replace(/\s+/g, " "));
-  const buscar = (...nombres: string[]) => cabecera.findIndex((n) => nombres.includes(n));
-  const col = (...nombres: string[]) => {
-    const i = buscar(...nombres);
-    if (i === -1) throw new Error(`Falta la columna "${nombres[0]}" en la pestaña "${hoja}".`);
-    return i;
-  };
-
-  // Filas vacías al final de la tabla (algunas hojas, como REPARACION,
-  // tienen filas preparadas con N° pero sin datos): se llenan esas antes
-  // de agregar filas nuevas. "Vacía" = sin FECHA ni IMEI.
-  const iFecha = col("FECHA"), iImei = col("IMEI");
-  let ultimaConDatos = datos.length - 1;
-  while (ultimaConDatos >= 0 && texto(datos[ultimaConDatos][iFecha]) === "" && texto(datos[ultimaConDatos][iImei]) === "") {
-    ultimaConDatos--;
-  }
-  const libres = datos.length - 1 - ultimaConDatos;
-  const enLibres = Math.min(libres, cantidad);
-  const filaPrimeraLibre = filaCabecera + 1 + ultimaConDatos + 1; // fila de Excel
-
-  // N° (si la tabla lo tiene): en filas preparadas se deja el que ya
-  // tienen; en filas nuevas, el siguiente al mayor de la tabla.
-  const iNumero = buscar("N°", "Nº", "NO", "N");
-  let numero = iNumero === -1 ? 0 : Math.max(0, ...datos.map((d) => Number(d[iNumero]) || 0));
-
-  const reusadas: Celda[][] = [];
-  const nuevas: Celda[][] = [];
+  const cabecera = await cabeceraBD(hoja);
+  const col = columnaDe(cabecera, hoja);
+  const iNumero = indiceEnCabecera(cabecera, "N°", "Nº");
+  let numero = iNumero === -1 ? 0 : await ultimoNumero(hoja);
+  const fmt: Formatos = {};
+  for (const [nombre, formato] of Object.entries(formatos)) fmt[col(nombre)] = formato;
+  const nuevas: Cambio[] = [];
   for (let i = 0; i < cantidad; i++) {
-    const enLibre = i < enLibres;
-    const filaExcel = enLibre ? filaPrimeraLibre + i : filaFin + 1 + (i - enLibres);
-    // En filas preparadas, null = no tocar (así no se borra lo que ya
-    // tengan, como una fórmula); rows/add no acepta null, ahí va "".
-    const fila: Celda[] = new Array(cabecera.length).fill(enLibre ? null : "");
-    if (iNumero !== -1) {
-      const actual = enLibre ? datos[ultimaConDatos + 1 + i][iNumero] : "";
-      fila[iNumero] = texto(actual) !== "" ? null : ++numero;
-    }
-    armar(fila, col, filaExcel, i);
-    (enLibre ? reusadas : nuevas).push(fila);
+    const valores: Valores = {};
+    if (iNumero !== -1) valores[iNumero] = ++numero;
+    armar(valores, col, i);
+    nuevas.push({ valores, formatos: fmt });
   }
-
-  // Formato de fecha/IMEI (null = no tocar esa columna).
-  const formatoFila: (string | null)[] = new Array(cabecera.length).fill(null);
-  for (const [nombre, formato] of Object.entries(formatos)) formatoFila[col(nombre)] = formato;
-  const desde = letraColumna(colInicio), hasta = letraColumna(colInicio + cabecera.length - 1);
-
-  if (reusadas.length) {
-    await graph(rangoUrl(libro, hoja, `${desde}${filaPrimeraLibre}:${hasta}${filaPrimeraLibre + reusadas.length - 1}`), {
-      method: "PATCH",
-      body: { numberFormat: reusadas.map(() => formatoFila), values: reusadas },
-    });
-  }
-  if (nuevas.length) {
-    // rows/add no acepta null: el N° que se deja tal cual no aplica aquí (son filas nuevas).
-    await graph(`${base}/rows/add`, { method: "POST", body: { index: null, values: nuevas } });
-    await graph(rangoUrl(libro, hoja, `${desde}${filaFin + 1}:${hasta}${filaFin + nuevas.length}`), {
-      method: "PATCH",
-      body: { numberFormat: nuevas.map(() => formatoFila) },
-    });
-  }
-  // También en la base de datos (si esa hoja ya está migrada).
-  const escritas = new Map<number, Celda[]>();
-  reusadas.forEach((v, i) => escritas.set(filaPrimeraLibre + i, v));
-  nuevas.forEach((v, i) => escritas.set(filaFin + 1 + i, v));
-  await reflejarEnBD(hoja, escritas, colInicio - 1).catch(avisarFalloReflejo);
+  await guardar(hoja, { nuevas });
   return cantidad;
 }
 
-// PIEZA: N°, FECHA, IMEI, MODELO, OBSERVACION, LOTE, RESPONSABLE y
-// "DIAS EN PIEZAS" (la misma fórmula que el resto de filas).
-async function anotarPiezas(libro: string, equipos: { item: ItemCierre; tecnico: string }[], lectura?: ReturnType<typeof leerTabla>) {
+// "DIAS EN PIEZAS": la misma fórmula que el resto de filas ({fila} se
+// cambia por la fila del Excel al escribirla).
+function formulaDiasEnPiezas(iFecha: number) {
+  return `=DATEDIF(${letraColumna(iFecha + 1)}{fila},TODAY(),"D")`;
+}
+
+// PIEZA: N°, FECHA, IMEI, MODELO, OBSERVACION, LOTE, RESPONSABLE y DIAS EN PIEZAS.
+async function anotarPiezas(equipos: { item: ItemCierre; tecnico: string }[]) {
   const hoy = Math.floor(ahoraSerial());
-  return agregarATabla(libro, HOJA_PIEZA, equipos.length, (fila, col, filaExcel, i) => {
+  return agregarFilas(HOJA_PIEZA, equipos.length, (v, col, i) => {
     const iFecha = col("FECHA");
     const { item, tecnico } = equipos[i];
-    fila[iFecha] = hoy;
-    fila[col("IMEI")] = imeiCelda(item.imei);
-    fila[col("MODELO")] = item.modelo.toUpperCase();
-    fila[col("OBSERVACION", "OBERVACION", "OBSERVACIONES")] = item.detalle;
-    fila[col("LOTE")] = item.lote.toUpperCase();
-    fila[col("RESPONSABLE")] = tecnico;
-    fila[col("DIAS EN PIEZAS")] = `=DATEDIF(${letraColumna(iFecha + 1)}${filaExcel},TODAY(),"D")`;
-  }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
+    v[iFecha] = hoy;
+    v[col("IMEI")] = imeiCelda(item.imei);
+    v[col("MODELO")] = item.modelo.toUpperCase();
+    v[col("OBSERVACION", "OBERVACION", "OBSERVACIONES")] = item.detalle;
+    v[col("LOTE")] = item.lote.toUpperCase();
+    v[col("RESPONSABLE")] = tecnico;
+    v[col("DIAS EN PIEZAS")] = formulaDiasEnPiezas(iFecha);
+  }, { FECHA: FMT_FECHA_TABLA, IMEI: FMT_IMEI });
 }
 
 // MUERTOS: FECHA, MODELO, IMEI, MOTIVO.
-async function anotarMuertos(libro: string, equipos: ItemCierre[], lectura?: ReturnType<typeof leerTabla>) {
+async function anotarMuertos(equipos: ItemCierre[]) {
   const hoy = Math.floor(ahoraSerial());
-  return agregarATabla(libro, HOJA_MUERTOS, equipos.length, (fila, col, _filaExcel, i) => {
+  return agregarFilas(HOJA_MUERTOS, equipos.length, (v, col, i) => {
     const item = equipos[i];
-    fila[col("FECHA")] = hoy;
-    fila[col("MODELO")] = item.modelo.toUpperCase();
-    fila[col("IMEI")] = imeiCelda(item.imei);
-    fila[col("MOTIVO")] = item.detalle;
-  }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
+    v[col("FECHA")] = hoy;
+    v[col("MODELO")] = item.modelo.toUpperCase();
+    v[col("IMEI")] = imeiCelda(item.imei);
+    v[col("MOTIVO")] = item.detalle;
+  }, { FECHA: FMT_FECHA_TABLA, IMEI: FMT_IMEI });
 }
 
-// REPARACION (equipos enviados a reparación): N° (ya viene en las filas
-// preparadas), FECHA, MODELO, IMEI, FALLA (lo escrito al cerrar),
-// RESPONSABLE (técnico que tenía el equipo). La columna DIAS no se toca.
-async function anotarEnReparacion(
-  libro: string, equipos: { item: ItemCierre; tecnico: string }[], lectura?: ReturnType<typeof leerTabla>,
-) {
+// REPARACION (equipos enviados a reparación): N°, FECHA, MODELO, IMEI,
+// FALLA (lo escrito al cerrar), RESPONSABLE (técnico que tenía el
+// equipo). La columna DIAS no se toca.
+async function anotarEnReparacion(equipos: { item: ItemCierre; tecnico: string }[]) {
   const hoy = Math.floor(ahoraSerial());
-  return agregarATabla(libro, HOJA_REPARACION, equipos.length, (fila, col, _filaExcel, i) => {
-    const iFecha = col("FECHA");
+  return agregarFilas(HOJA_REPARACION, equipos.length, (v, col, i) => {
     const { item, tecnico } = equipos[i];
-    fila[iFecha] = hoy;
-    fila[col("MODELO")] = item.modelo.toUpperCase();
-    fila[col("IMEI")] = imeiCelda(item.imei);
-    fila[col("FALLA")] = item.falla;
-    fila[col("RESPONSABLE")] = tecnico;
-  }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
+    v[col("FECHA")] = hoy;
+    v[col("MODELO")] = item.modelo.toUpperCase();
+    v[col("IMEI")] = imeiCelda(item.imei);
+    v[col("FALLA")] = item.falla;
+    v[col("RESPONSABLE")] = tecnico;
+  }, { FECHA: FMT_FECHA_TABLA, IMEI: FMT_IMEI });
 }
 
 // ------------------------------------------------------------
@@ -1335,37 +1165,27 @@ async function cabeceraReparados(libro: string) {
   return tamanoYCabecera(libro, HOJA_REPARADOS);
 }
 
-async function anotarReparaciones(
-  libro: string, reparaciones: { item: ItemCierre; tecnico: string }[],
-  lectura = cabeceraReparados(libro),
-) {
-  const { cabecera, ultimaFila, ultimaColumna } = await lectura;
-  const col = (n: string) => indiceObligatorio(cabecera, n, HOJA_REPARADOS);
+async function anotarReparaciones(reparaciones: { item: ItemCierre; tecnico: string }[]) {
+  const cabecera = await cabeceraBD(HOJA_REPARADOS);
+  const col = columnaDe(cabecera, HOJA_REPARADOS);
   const iFecha = col("FECHA DE REPARACION"), iModelo = col("MODELO"), iImei = col("IMEI");
   const iFalla = col("FALLA"), iCategoria = col("CATEGORIA"), iTecnico = col("TECNICO");
 
   const hoy = Math.floor(ahoraSerial());
-  const valores: Celda[][] = [];
-  const formatos: (string | null)[][] = [];
-  reparaciones.forEach(({ item, tecnico }) => {
-    const fila: Celda[] = new Array(ultimaColumna).fill(null);
-    const formato: (string | null)[] = new Array(ultimaColumna).fill(null);
-    fila[iFecha] = hoy; formato[iFecha] = "dd/mm/yyyy";
-    fila[iModelo] = item.modelo.toUpperCase();
-    fila[iImei] = imeiCelda(item.imei); formato[iImei] = "0";
-    fila[iFalla] = item.reparacion.toUpperCase();
-    fila[iCategoria] = item.categoria.toUpperCase();
-    fila[iTecnico] = tecnico.toUpperCase();
-    valores.push(fila);
-    formatos.push(formato);
+  await guardar(HOJA_REPARADOS, {
+    nuevas: reparaciones.map(({ item, tecnico }) => ({
+      valores: {
+        [iFecha]: hoy, [iModelo]: item.modelo.toUpperCase(), [iImei]: imeiCelda(item.imei),
+        [iFalla]: item.reparacion.toUpperCase(), [iCategoria]: item.categoria.toUpperCase(), [iTecnico]: tecnico.toUpperCase(),
+      },
+      formatos: { [iFecha]: FMT_FECHA, [iImei]: FMT_IMEI },
+    })),
   });
-
-  await escribirFilasNuevas(libro, HOJA_REPARADOS, ultimaFila + 1, ultimaColumna, valores, formatos);
 }
 
 async function reparaciones(desde: string, hasta: string) {
   if (await migradas(HOJA_REPARADOS)) {
-    sincronizarEnSegundoPlano();
+    revisarColaEnSegundoPlano();
     return reparacionesDesdeBD(desde, hasta);
   }
   const inicio = Date.now();
@@ -1413,10 +1233,10 @@ async function hojasEquipos(etagCliente: string, hojasPedidas: string) {
   if (!nombres.length) throw new Error(`Pestaña no permitida: "${hojasPedidas}".`);
 
   // Hojas ya migradas: de la base de datos. La "versión" es la de los
-  // datos de la base (cambia cuando la sincronización copia algo nuevo).
+  // datos de la base (cambia cada vez que el dashboard guarda algo).
   const estado = await migradas(...nombres);
   if (estado) {
-    sincronizarEnSegundoPlano();
+    revisarColaEnSegundoPlano();
     const etag = `bd-${estado.version}`;
     if (etag === etagCliente) return { sinCambios: true, etag };
     const hojas: Record<string, unknown> = {};
@@ -1492,37 +1312,31 @@ async function registrarDevoluciones(c: any) {
   const sinObservacion = items.filter((o: { observacion: string }) => !o.observacion).map((o: { imei: string }) => o.imei);
   if (sinObservacion.length) throw new Error("Falta la observación de: " + sinObservacion.join(", ") + ".");
 
-  return conSesion(async (libro) => {
-    // En paralelo: la tabla de DEVOLUCIONES y, si hace falta, los modelos de 2026.
-    const lectura = adelantar(() => leerTabla(libro, HOJA_DEVOLUCIONES));
-    const sinModelo = items.filter((o: { modelo: string }) => !o.modelo);
-    if (sinModelo.length) {
-      try {
-        const { valores, filaPorImei } = await leerTallerPorImei(libro, ["MODELO"], ["MODELO"]);
-        for (const o of sinModelo) {
-          const r = filaPorImei.get(o.imei);
-          if (r !== undefined) o.modelo = texto(valores["MODELO"][r]).toUpperCase();
-        }
-      } catch (err) {
-        console.warn("No se pudo buscar el modelo en 2026:", (err as Error).message);
-      }
+  // Modelo que falte: el de la pestaña 2026.
+  const sinModelo = items.filter((o: { modelo: string }) => !o.modelo);
+  if (sinModelo.length) {
+    try {
+      const filaPorImei = await filasTallerPorImei(sinModelo.map((o: { imei: string }) => o.imei));
+      for (const o of sinModelo) o.modelo = texto(filaPorImei.get(o.imei)?.modelo ?? null).toUpperCase();
+    } catch (err) {
+      console.warn("No se pudo buscar el modelo en 2026:", (err as Error).message);
     }
+  }
 
-    const hoy = Math.floor(ahoraSerial());
-    await agregarATabla(libro, HOJA_DEVOLUCIONES, items.length, (fila, col, _filaExcel, i) => {
-      const o = items[i];
-      fila[col("FECHA")] = hoy;
-      fila[col("MODELO")] = o.modelo;
-      fila[col("IMEI")] = imeiCelda(o.imei);
-      fila[col("OBSERVACION", "OBERVACION", "OBSERVACIONES")] = o.observacion;
-    }, { FECHA: "d/m/yyyy", IMEI: "0" }, lectura);
+  const hoy = Math.floor(ahoraSerial());
+  await agregarFilas(HOJA_DEVOLUCIONES, items.length, (v, col, i) => {
+    const o = items[i];
+    v[col("FECHA")] = hoy;
+    v[col("MODELO")] = o.modelo;
+    v[col("IMEI")] = imeiCelda(o.imei);
+    v[col("OBSERVACION", "OBERVACION", "OBSERVACIONES")] = o.observacion;
+  }, { FECHA: FMT_FECHA_TABLA, IMEI: FMT_IMEI });
 
-    return {
-      ok: true,
-      registrados: items.map((o: { imei: string }) => o.imei),
-      sinModelo: items.filter((o: { modelo: string }) => !o.modelo).map((o: { imei: string }) => o.imei),
-    };
-  });
+  return {
+    ok: true,
+    registrados: items.map((o: { imei: string }) => o.imei),
+    sinModelo: items.filter((o: { modelo: string }) => !o.modelo).map((o: { imei: string }) => o.imei),
+  };
 }
 
 // ------------------------------------------------------------
@@ -1594,7 +1408,7 @@ async function recorrido(imeisTexto: string) {
   const errores: string[] = [];
   const estado = await estadoBD();
   const enBD = hojasMigradas(estado);
-  if (enBD.length) sincronizarEnSegundoPlano();
+  if (enBD.length) revisarColaEnSegundoPlano();
   const porHoja = await Promise.all(fuentes.map(async ([hoja, convertir]) => {
     try {
       // Hoja ya migrada: se pide a la base de datos solo lo de este IMEI.
@@ -1638,11 +1452,11 @@ async function recorrido(imeisTexto: string) {
 // Parte 1: "2025" y "2026" -> tabla equipos (supabase/equipos.sql).
 // Parte 2: EQUI. POR TEC., REPARADOS, DEVOLUCIONES, MUERTOS, PIEZA y
 // REPARACION -> una tabla cada una (supabase/hojas.sql).
-// Cada fila de la tabla es una fila del Excel (hoja + número de fila).
-// Mientras el Excel se siga llenando a mano, el Excel manda:
-// sincronizarExcel copia aquí lo que cambió. El dashboard lee de aquí
-// cada hoja ya migrada (las que tienen encabezados guardados en
-// sync_estado.columnas); las que no, siguen leyéndose del Excel.
+// Parte 3: la base de datos manda (supabase/bd_primero.sql): el
+// dashboard lee y guarda aquí, y el Excel se actualiza por detrás (ver
+// "Escrituras" más abajo). Ya no se copia nada del Excel a la base.
+// Cada fila de la tabla es una fila del Excel (hoja + número de fila);
+// los encabezados de cada hoja están en sync_estado.columnas.
 const CORREO_ADMIN = "s.bazalarez@catapu.com";
 // Pueden usar la edición manual de emergencia en Equipos (editarCelda).
 // Mantener igual que CORREOS_EDICION en auth.js.
@@ -1822,169 +1636,371 @@ function filaABD(hoja: string, fila: number, cabecera: string[], valores: Celda[
   return registro;
 }
 
-// Hoja completa del Excel -> encabezados (alineados desde la columna A) y
-// registros. La fila de encabezados es la primera (de las 6 primeras)
-// que tiene "IMEI".
-async function leerHojaParaBD(libro: string, hoja: string) {
-  const r = await graph(`${rutaHoja(libro, hoja)}/usedRange(valuesOnly=true)?$select=address,values`);
-  const m = String(r.address).match(/!\$?([A-Z]+)\$?(\d+)/);
-  const colInicio = m ? numeroColumna(m[1]) : 1, filaInicio = m ? Number(m[2]) : 1;
-  const relleno: Celda[] = new Array(colInicio - 1).fill(null);
-  const valores = (r.values || []) as Celda[][];
-  const iCabecera = valores.slice(0, 6).findIndex((f) => f.some((c) => normalizarEncabezado(c) === "IMEI"));
-  if (iCabecera === -1) throw new Error(`No se encontró la fila de encabezados (con IMEI) en "${hoja}".`);
-  const cabecera = [...relleno.map(() => ""), ...valores[iCabecera].map((c) => texto(c))];
-  const registros = [];
-  for (let i = iCabecera + 1; i < valores.length; i++) {
-    if (!valores[i].some((v) => texto(v) !== "")) continue;
-    const registro = filaABD(hoja, filaInicio + i, cabecera, [...relleno, ...valores[i]]);
-    if (registro) registros.push(registro);
-  }
-  return { cabecera, registros };
+// ------------------------------------------------------------
+// Escrituras: la base de datos manda, el Excel se actualiza por detrás
+// ------------------------------------------------------------
+// Todo lo que guarda el dashboard va primero a la tabla de esa hoja (la
+// respuesta no espera al Excel) y queda anotado en cola_excel. Después,
+// procesarCola lo copia al Excel en orden (ver supabase/bd_primero.sql).
+// Las columnas se ubican por su posición en el Excel (A = 0), según los
+// encabezados guardados en sync_estado.columnas.
+type Valores = Record<number, Celda>; // columna (A = 0) -> valor ("=..." = fórmula, solo para el Excel)
+type Formatos = Record<number, string>; // columna -> formato de número en el Excel
+type Cambio = { fila?: number; valores: Valores; formatos?: Formatos };
+
+const enc = encodeURIComponent;
+const digitos = (v: Celda) => texto(v).replace(/\D/g, "");
+const esFormula = (v: Celda) => typeof v === "string" && v.startsWith("=");
+
+function listaPostgrest(valores: string[]) {
+  return valores.map((v) => `"${String(v).replace(/["\\]/g, "")}"`).join(",");
 }
 
-// Hasta `limite` tareas a la vez.
-async function enTandas<T>(tareas: (() => Promise<T>)[], limite = 4) {
-  const resultados: T[] = [];
-  let siguiente = 0;
-  await Promise.all(new Array(Math.min(limite, tareas.length)).fill(0).map(async () => {
-    while (siguiente < tareas.length) {
-      const i = siguiente++;
-      resultados[i] = await tareas[i]();
-    }
-  }));
-  return resultados;
-}
-
-// Copia del Excel a la base de datos solo las filas que cambiaron y borra
-// las que ya no están. `hojas`: cuáles (null = todas las ya migradas). La
-// carga inicial va de a una hoja (para no pasarse del tiempo de CPU).
-async function sincronizarExcel(hojas: string[] | null = null, { forzar = false } = {}) {
-  const inicio = Date.now();
-  const libro = await rutaLibro();
-  const [item, filasEstado] = await Promise.all([
-    graph(`${libro.replace(/\/workbook$/, "")}?$select=eTag`),
-    bd("sync_estado?clave=eq.anuales&select=*"),
-  ]);
-  const anterior = filasEstado?.[0] || null;
-  const yaMigradas = hojasMigradas(anterior);
-  const objetivo = hojas ?? yaMigradas;
-  const etag = String(item.eTag || "");
-  // Solo se da por copiada esta versión del Excel si se revisaron todas las migradas.
-  const completa = yaMigradas.every((h) => objetivo.includes(h));
-  if (!forzar && completa && anterior?.etag && anterior.etag === etag) {
-    return { ok: true, sinCambios: true, ms: Date.now() - inicio };
-  }
-
-  const columnas = { ...(anterior?.columnas || {}) };
-  const resumen: Record<string, { filas: number; copiadas: number; borradas: number }> = {};
-  const lecturas = await Promise.all(objetivo.map((h) => leerHojaParaBD(libro, h)));
-  for (let k = 0; k < objetivo.length; k++) {
-    const hoja = objetivo[k];
-    const { tabla } = HOJAS_BD[hoja];
-    const { cabecera, registros } = lecturas[k];
-    columnas[hoja] = cabecera;
-    const hashes: Record<string, string> =
-      (await bd("rpc/hashes_hoja", { method: "POST", body: { p_tabla: tabla, p_hoja: hoja } })) || {};
-    const cambiadas = registros.filter((r) => hashes[String(r.fila)] !== r.hash);
-    const presentes = new Set(registros.map((r) => String(r.fila)));
-    const sobran = Object.keys(hashes).filter((f) => !presentes.has(f));
-
-    const tandas = [];
-    for (let i = 0; i < cambiadas.length; i += 500) {
-      const tanda = cambiadas.slice(i, i + 500);
-      tandas.push(() => bd(`${tabla}?on_conflict=hoja,fila`, { method: "POST", body: tanda, prefer: "resolution=merge-duplicates,return=minimal" }));
-    }
-    for (let i = 0; i < sobran.length; i += 300) {
-      const tanda = sobran.slice(i, i + 300);
-      tandas.push(() => bd(`${tabla}?hoja=eq.${encodeURIComponent(hoja)}&fila=in.(${tanda.join(",")})`, { method: "DELETE" }));
-    }
-    await enTandas(tandas);
-    resumen[hoja] = { filas: registros.length, copiadas: cambiadas.length, borradas: sobran.length };
-  }
-
-  const huboCambios = Object.values(resumen).some((r) => r.copiadas || r.borradas);
-  await bd("sync_estado?on_conflict=clave", {
-    method: "POST",
-    prefer: "resolution=merge-duplicates,return=minimal",
-    body: {
-      clave: "anuales",
-      etag: completa ? etag : null,
-      columnas,
-      version: huboCambios || !anterior ? Date.now() : anterior.version,
-      revisado: new Date().toISOString(),
-      sincronizado: new Date().toISOString(),
-      bloqueado_hasta: null,
-    },
-  });
-  return { ok: true, hojas: resumen, ms: Date.now() - inicio };
-}
-
-// Al leer del dashboard: si nadie revisó el Excel en el último minuto, se
-// revisa "por detrás" (la respuesta no espera). Solo una a la vez, y no
-// justo después de que el dashboard escribió (ver reflejarEnBD).
-function sincronizarEnSegundoPlano() {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return;
-  const tarea = (async () => {
-    const ahora = new Date().toISOString();
-    const haceUnMinuto = new Date(Date.now() - 60_000).toISOString();
-    const tomado = await bd(
-      `sync_estado?clave=eq.anuales&sincronizado=not.is.null&revisado=lt.${encodeURIComponent(haceUnMinuto)}` +
-        `&or=(bloqueado_hasta.is.null,bloqueado_hasta.lt.${encodeURIComponent(ahora)})`,
-      {
-        method: "PATCH",
-        prefer: "return=representation",
-        body: { revisado: ahora, bloqueado_hasta: new Date(Date.now() + 180_000).toISOString() },
-      },
-    );
-    if (!tomado?.length) return;
-    try {
-      await sincronizarExcel();
-    } finally {
-      await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { bloqueado_hasta: null } }).catch(() => {});
-    }
-  })().catch((err) => console.warn("Sincronización Excel -> BD:", (err as Error).message));
-  (globalThis as any).EdgeRuntime?.waitUntil?.(tarea);
-}
-
-// Lo que el dashboard escribe en el Excel se refleja en la tabla al toque
-// (cambios: fila de Excel -> valores desde la columna colMin+1; null = no
-// tocar; las fórmulas no se copian, llegan con la próxima sincronización).
-// El hash queda vacío para que la próxima sincronización vuelva a copiar
-// la fila tal cual quedó en el Excel. Esa sincronización se aguanta 45 s:
-// justo después de escribir, Excel a veces devuelve todavía lo anterior.
-async function reflejarEnBD(hoja: string, cambios: Map<number, Celda[]>, colMin: number) {
-  const config = HOJAS_BD[hoja];
-  if (!config || !cambios.size) return;
+async function cabeceraBD(hoja: string): Promise<string[]> {
   const estado = await migradas(hoja);
-  const cabecera: string[] | undefined = estado?.columnas?.[hoja];
-  if (!cabecera) return;
-  const filas = [...cambios.keys()];
-  const actuales: { fila: number; celdas: Record<string, Celda> }[] =
-    (await bd(`${config.tabla}?hoja=eq.${encodeURIComponent(hoja)}&fila=in.(${filas.join(",")})&select=fila,celdas`)) || [];
-  const porFila = new Map(actuales.map((a) => [a.fila, a.celdas]));
-  const registros = [];
-  for (const fila of filas) {
-    const celdas = porFila.get(fila) || {};
-    const valores: Celda[] = cabecera.map((n) => (n ? celdas[n] ?? null : null));
-    (cambios.get(fila) || []).forEach((v, j) => {
-      if (v === null || (typeof v === "string" && v.startsWith("="))) return;
-      valores[colMin + j] = v;
-    });
-    const registro = filaABD(hoja, fila, cabecera, valores);
-    if (registro) registros.push({ ...registro, hash: "" });
-  }
-  if (registros.length) {
-    await bd(`${config.tabla}?on_conflict=hoja,fila`, { method: "POST", body: registros, prefer: "resolution=merge-duplicates,return=minimal" });
-  }
-  await bd("sync_estado?clave=eq.anuales", {
-    method: "PATCH",
-    body: { version: Date.now(), etag: null, bloqueado_hasta: new Date(Date.now() + 45_000).toISOString() },
-  });
+  if (!estado) throw new Error(`La hoja "${hoja}" no está en la base de datos.`);
+  return estado.columnas[hoja];
 }
 
-function avisarFalloReflejo(err: unknown) {
-  console.warn("No se reflejó en la base de datos:", (err as Error)?.message || err);
+function indiceEnCabecera(cabecera: string[], ...nombres: string[]) {
+  return cabecera.findIndex((c) => c !== "" && nombres.includes(normalizarEncabezado(c)));
+}
+
+function columnaDe(cabecera: string[], hoja: string) {
+  return (...nombres: string[]) => {
+    const i = indiceEnCabecera(cabecera, ...nombres);
+    if (i === -1) throw new Error(`Falta la columna "${nombres[0]}" en la pestaña "${hoja}".`);
+    return i;
+  };
+}
+
+// N° más alto que ya tiene la hoja (0 si no lleva N°).
+async function ultimoNumero(hoja: string) {
+  const config = HOJAS_BD[hoja];
+  if (!Object.values(config.campos).some(([c]) => c === "numero")) return 0;
+  const filas: { numero: string }[] =
+    (await bd(`${config.tabla}?hoja=eq.${enc(hoja)}&numero=not.is.null&select=numero&order=fila.desc&limit=50`)) || [];
+  return Math.max(0, ...filas.map((f) => Number(f.numero) || 0));
+}
+
+// Guarda en la tabla de `hoja`: `actualizar` cambia filas que ya existen
+// (fila de Excel + columnas a cambiar), `nuevas` agrega filas al final.
+// Devuelve las filas asignadas a las nuevas.
+async function guardar(hoja: string, { actualizar = [], nuevas = [] }: { actualizar?: Cambio[]; nuevas?: Cambio[] }) {
+  const config = HOJAS_BD[hoja];
+  const cabecera = await cabeceraBD(hoja);
+  const iImei = indiceEnCabecera(cabecera, "IMEI");
+  const cola: Record<string, unknown>[] = [];
+  const paraCola = (fila: number, nueva: boolean, imei: string, c: Cambio) =>
+    cola.push({ hoja, fila, nueva, imei, valores: c.valores, formatos: c.formatos || {} });
+  // En la tabla no van las fórmulas (solo existen en el Excel).
+  const aplicar = (fila: Celda[], valores: Valores) => {
+    for (const [j, v] of Object.entries(valores)) if (!esFormula(v)) fila[Number(j)] = v;
+  };
+
+  if (actualizar.length) {
+    const filas = [...new Set(actualizar.map((c) => c.fila!))];
+    const actuales: { fila: number; celdas: Record<string, Celda> }[] =
+      (await bd(`${config.tabla}?hoja=eq.${enc(hoja)}&fila=in.(${filas.join(",")})&select=fila,celdas`)) || [];
+    const porFila = new Map(actuales.map((a) => [a.fila, a.celdas]));
+    const valoresPorFila = new Map<number, Celda[]>();
+    for (const c of actualizar) {
+      let valores = valoresPorFila.get(c.fila!);
+      if (!valores) {
+        const celdas = porFila.get(c.fila!);
+        if (!celdas) throw new Error(`La fila ${c.fila} de "${hoja}" no existe. Presiona Actualizar y vuelve a intentar.`);
+        valores = cabecera.map((n) => (n ? celdas[n] ?? null : null));
+        valoresPorFila.set(c.fila!, valores);
+      }
+      // El IMEI que la fila tiene ANTES de este cambio: el Excel debe tener ese.
+      paraCola(c.fila!, false, iImei === -1 ? "" : digitos(valores[iImei] ?? null), c);
+      aplicar(valores, c.valores);
+    }
+    const registros = [];
+    const sinDatos: number[] = [];
+    for (const [fila, valores] of valoresPorFila) {
+      const registro = filaABD(hoja, fila, cabecera, valores);
+      if (registro) registros.push({ ...registro, hash: "" });
+      else sinDatos.push(fila); // quedó sin FECHA ni IMEI: ya no es un equipo
+    }
+    if (registros.length) {
+      await bd(`${config.tabla}?on_conflict=hoja,fila`, { method: "POST", body: registros, prefer: "resolution=merge-duplicates,return=minimal" });
+    }
+    if (sinDatos.length) await bd(`${config.tabla}?hoja=eq.${enc(hoja)}&fila=in.(${sinDatos.join(",")})`, { method: "DELETE" });
+  }
+
+  let filasNuevas: number[] = [];
+  if (nuevas.length) {
+    const registros = nuevas.map((c) => {
+      const valores: Celda[] = cabecera.map(() => null);
+      aplicar(valores, c.valores);
+      const registro = filaABD(hoja, 0, cabecera, valores);
+      if (!registro) throw new Error(`Una fila nueva de "${hoja}" necesita FECHA o IMEI.`);
+      delete registro.hoja;
+      delete registro.fila;
+      return { ...registro, hash: "" };
+    });
+    filasNuevas = (await bd("rpc/insertar_filas", { method: "POST", body: { p_tabla: config.tabla, p_hoja: hoja, p_filas: registros } })) || [];
+    if (filasNuevas.length !== nuevas.length) throw new Error(`No se pudieron agregar las filas nuevas en "${hoja}".`);
+    nuevas.forEach((c, i) => paraCola(filasNuevas[i], true, "", c));
+  }
+
+  if (cola.length) {
+    await bd("cola_excel", { method: "POST", body: cola, prefer: "return=minimal" });
+    // El "en vivo" de Equipos ve que cambió algo.
+    await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { version: Date.now() } });
+    procesarColaEnSegundoPlano();
+  }
+  return filasNuevas;
+}
+
+// ---- Cola hacia el Excel ----
+type OpCola = {
+  id: number; hoja: string; fila: number; nueva: boolean; imei: string;
+  valores: Record<string, Celda>; formatos: Record<string, string>; intentos: number; procesado: string | null;
+};
+// Hojas con tabla de Excel: las filas nuevas después del final de la
+// tabla se agregan con rows/add (así la tabla crece con su formato).
+const HOJAS_CON_TABLA = [HOJA_DEVOLUCIONES, HOJA_MUERTOS, HOJA_PIEZA, HOJA_REPARACION];
+const MAX_INTENTOS = 10;
+const ESPERA_REINTENTO_MS = 2 * 60_000;
+const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function enSegundoPlano(tarea: Promise<unknown>) {
+  const conAviso = tarea.catch((err) => console.warn("Cola Excel:", (err as Error)?.message || err));
+  (globalThis as any).EdgeRuntime?.waitUntil?.(conAviso);
+}
+
+// Después de guardar: copia la cola al Excel sin hacer esperar la
+// respuesta. Si otra llamada ya la está copiando, se vuelve a probar un
+// rato (puede estar terminando justo cuando llegó este cambio).
+function procesarColaEnSegundoPlano() {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return;
+  enSegundoPlano((async () => {
+    for (let intento = 0; intento < 6; intento++) {
+      if ((await procesarCola()).tomada) return;
+      const quedan = await bd("cola_excel?estado=eq.pendiente&select=id&limit=1");
+      if (!quedan?.length) return;
+      await esperar(10_000);
+    }
+  })());
+}
+
+// Al leer: si quedó algo pendiente (por ejemplo, el Excel no respondía),
+// se reintenta por detrás. Como mucho cada 30 s por instancia.
+let ultimaRevisionCola = 0;
+function revisarColaEnSegundoPlano() {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || Date.now() - ultimaRevisionCola < 30_000) return;
+  ultimaRevisionCola = Date.now();
+  enSegundoPlano((async () => {
+    const quedan = await bd("cola_excel?estado=eq.pendiente&select=id&limit=1");
+    if (quedan?.length) await procesarCola();
+  })());
+}
+
+// Copia al Excel lo pendiente, hoja por hoja y en orden. Una sola llamada
+// a la vez (candado en sync_estado, clave "cola"). Si una hoja falla (el
+// Excel no responde), esa hoja se reintenta después (ESPERA_REINTENTO_MS)
+// y sus cambios siguientes esperan, para no escribir fuera de orden.
+async function procesarCola(limiteMs = 100_000) {
+  const inicio = Date.now();
+  const resultado = { tomada: false, escritas: 0, conflictos: 0, fallidas: 0, errores: [] as string[] };
+  const tomado = await bd(
+    `sync_estado?clave=eq.cola&or=(bloqueado_hasta.is.null,bloqueado_hasta.lt.${enc(new Date().toISOString())})`,
+    { method: "PATCH", prefer: "return=representation", body: { bloqueado_hasta: new Date(Date.now() + limiteMs + 60_000).toISOString() } },
+  );
+  if (!tomado?.length) return resultado;
+  resultado.tomada = true;
+  try {
+    await conSesion(async (libro) => {
+      const saltar = new Set<string>(); // hojas que fallaron en esta vuelta
+      while (Date.now() - inicio < limiteMs) {
+        const ops: OpCola[] = (await bd("cola_excel?estado=eq.pendiente&order=id&limit=500")) || [];
+        const porHoja = new Map<string, OpCola[]>();
+        for (const op of ops) {
+          if (saltar.has(op.hoja)) continue;
+          if (!porHoja.has(op.hoja)) {
+            // Falló hace poco: se espera antes de reintentar (y sus cambios siguientes también).
+            if (op.procesado && Date.now() - Date.parse(op.procesado) < ESPERA_REINTENTO_MS) {
+              saltar.add(op.hoja);
+              continue;
+            }
+            porHoja.set(op.hoja, []);
+          }
+          porHoja.get(op.hoja)!.push(op);
+        }
+        if (!porHoja.size) break;
+        for (const [hoja, lista] of porHoja) {
+          if (Date.now() - inicio >= limiteMs) break;
+          try {
+            const r = await escribirOpsEnExcel(libro, hoja, lista);
+            resultado.escritas += r.escritas;
+            resultado.conflictos += r.conflictos;
+          } catch (err) {
+            const mensaje = String((err as Error)?.message || err).slice(0, 500);
+            saltar.add(hoja);
+            resultado.fallidas += lista.length;
+            resultado.errores.push(`${hoja}: ${mensaje}`);
+            await marcarFallo(lista, mensaje);
+          }
+        }
+      }
+    });
+    // Lo ya copiado hace más de 30 días se borra de la cola.
+    const hace30Dias = new Date(Date.now() - 30 * 86400_000).toISOString();
+    await bd(`cola_excel?estado=eq.hecho&procesado=lt.${enc(hace30Dias)}`, { method: "DELETE" }).catch(() => {});
+  } finally {
+    await bd("sync_estado?clave=eq.cola", { method: "PATCH", body: { bloqueado_hasta: null } }).catch(() => {});
+  }
+  return resultado;
+}
+
+async function marcarFallo(ops: OpCola[], mensaje: string) {
+  const porIntentos = new Map<number, number[]>();
+  for (const op of ops) porIntentos.set(op.intentos + 1, [...(porIntentos.get(op.intentos + 1) || []), op.id]);
+  for (const [intentos, ids] of porIntentos) {
+    await bd(`cola_excel?id=in.(${ids.join(",")})`, {
+      method: "PATCH",
+      body: { intentos, error: mensaje, procesado: new Date().toISOString(), estado: intentos >= MAX_INTENTOS ? "error" : "pendiente" },
+    });
+  }
+}
+
+// Escribe en el Excel los cambios de una hoja. Antes revisa (en una sola
+// lectura) el IMEI de esas filas en el Excel: una fila que se cambia debe
+// tener el IMEI que tenía en la base de datos, y una fila nueva debe
+// estar vacía. Si no, ese cambio queda como "conflicto" y no se escribe.
+async function escribirOpsEnExcel(libro: string, hoja: string, ops: OpCola[]) {
+  const cabecera = await cabeceraBD(hoja);
+  const ancho = cabecera.length;
+  const iImei = indiceEnCabecera(cabecera, "IMEI");
+  const desde = Math.min(...ops.map((o) => o.fila)), hasta = Math.max(...ops.map((o) => o.fila));
+
+  const imeiExcel = new Map<number, string>();
+  if (iImei !== -1) {
+    const letra = letraColumna(iImei + 1);
+    (await leerRango(libro, hoja, `${letra}${desde}:${letra}${hasta}`)).forEach((f, k) => imeiExcel.set(desde + k, digitos(f?.[0] ?? null)));
+  }
+
+  const valores = new Map<number, Celda[]>();
+  const formatos = new Map<number, (string | null)[]>();
+  const hechas: number[] = [];
+  const conflictos: { id: number; error: string }[] = [];
+  for (const op of ops) {
+    const actual = imeiExcel.get(op.fila) ?? "";
+    const nuevoImei = iImei !== -1 && op.valores[iImei] !== undefined ? digitos(op.valores[iImei]) : null;
+    // Una fila nueva ya escrita en un intento anterior trae su propio IMEI: vale.
+    const coincide = iImei === -1 || (op.nueva ? actual === "" || actual === nuevoImei : actual === op.imei);
+    if (!coincide) {
+      conflictos.push({
+        id: op.id,
+        error: `En el Excel la fila ${op.fila} tiene el IMEI "${actual || "vacío"}" y se esperaba "${(op.nueva ? "" : op.imei) || "vacío"}": no se escribió.`,
+      });
+      continue;
+    }
+    const fila = valores.get(op.fila) || new Array(ancho).fill(null);
+    const formato = formatos.get(op.fila) || new Array(ancho).fill(null);
+    for (const [j, v] of Object.entries(op.valores)) fila[Number(j)] = typeof v === "string" ? v.replaceAll("{fila}", String(op.fila)) : v;
+    for (const [j, f] of Object.entries(op.formatos || {})) formato[Number(j)] = f;
+    valores.set(op.fila, fila);
+    formatos.set(op.fila, formato);
+    if (nuevoImei !== null) imeiExcel.set(op.fila, nuevoImei);
+    hechas.push(op.id);
+  }
+
+  if (valores.size) {
+    // Tablas: filas después del final de la tabla -> rows/add (deben seguir justo al final).
+    if (HOJAS_CON_TABLA.includes(hoja) && ops.some((o) => o.nueva)) {
+      const tabla = await infoTabla(libro, hoja);
+      const despues = [...valores.keys()].filter((f) => f > tabla.filaFin).sort((a, b) => a - b);
+      despues.forEach((f, k) => {
+        if (f !== tabla.filaFin + 1 + k) throw new Error(`La fila ${f} no sigue al final de la tabla de "${hoja}" (termina en la fila ${tabla.filaFin}).`);
+      });
+      if (despues.length) {
+        // rows/add no acepta null: ahí va "".
+        const filas = despues.map((f) => Array.from({ length: tabla.ancho }, (_, k) => valores.get(f)![tabla.colInicio - 1 + k] ?? ""));
+        await graph(`${tabla.base}/rows/add`, { method: "POST", body: { index: null, values: filas } });
+      }
+    }
+
+    // Solo las columnas que se tocan; las filas cercanas van juntas en un
+    // bloque (las del medio en null: Graph las deja como están).
+    let cMin = ancho, cMax = -1;
+    for (const [f, fila] of valores) {
+      const formato = formatos.get(f)!;
+      fila.forEach((v, j) => {
+        if (v !== null || formato[j] !== null) {
+          cMin = Math.min(cMin, j);
+          cMax = Math.max(cMax, j);
+        }
+      });
+    }
+    if (cMax !== -1) {
+      const filas = [...valores.keys()].sort((a, b) => a - b);
+      const bloques: number[][] = [];
+      for (const f of filas) {
+        const actual = bloques[bloques.length - 1];
+        if (actual && f - actual[0] < 500) actual.push(f);
+        else bloques.push([f]);
+      }
+      for (const bloque of bloques) {
+        const ini = bloque[0], fin = bloque[bloque.length - 1];
+        const vals: Celda[][] = [], fmts: (string | null)[][] = [];
+        for (let f = ini; f <= fin; f++) {
+          vals.push((valores.get(f) || new Array(ancho).fill(null)).slice(cMin, cMax + 1));
+          fmts.push((formatos.get(f) || new Array(ancho).fill(null)).slice(cMin, cMax + 1));
+        }
+        // Una escritura a la vez: Excel en línea rechaza escrituras simultáneas al mismo archivo.
+        await escribirRango(libro, hoja, `${letraColumna(cMin + 1)}${ini}:${letraColumna(cMax + 1)}${fin}`, vals, fmts);
+      }
+    }
+  }
+
+  const ahora = new Date().toISOString();
+  if (hechas.length) {
+    await bd(`cola_excel?id=in.(${hechas.join(",")})`, { method: "PATCH", body: { estado: "hecho", procesado: ahora, error: null } });
+  }
+  for (const c of conflictos) {
+    await bd(`cola_excel?id=eq.${c.id}`, { method: "PATCH", body: { estado: "conflicto", procesado: ahora, error: c.error } });
+  }
+  return { escritas: hechas.length, conflictos: conflictos.length };
+}
+
+// Primera tabla de la hoja: su ruta, columna de inicio, ancho y última fila.
+async function infoTabla(libro: string, hoja: string) {
+  const tablas = await graph(`${rutaHoja(libro, hoja)}/tables?$select=name`);
+  const nombre = tablas.value?.[0]?.name;
+  if (!nombre) throw new Error(`La pestaña "${hoja}" no tiene una tabla de Excel.`);
+  const base = `${rutaHoja(libro, hoja)}/tables/${encodeURIComponent(nombre)}`;
+  const rango = await graph(`${base}/range?$select=address`);
+  const m = String(rango.address).match(/!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/);
+  if (!m) throw new Error(`No se entiende el rango de la tabla de "${hoja}".`);
+  const colInicio = numeroColumna(m[1]);
+  return { base, colInicio, ancho: numeroColumna(m[3]) - colInicio + 1, filaFin: Number(m[4]) };
+}
+
+// Para el administrador: cómo va la copia al Excel.
+async function estadoCola() {
+  const contar = async (estado: string) =>
+    (await bd(`cola_excel?estado=eq.${estado}&select=id&limit=1`, { prefer: "count=exact" }))?.total ?? 0;
+  const [pendientes, errores, conflictos] = await Promise.all(["pendiente", "error", "conflicto"].map(contar));
+  const problemas = (await bd("cola_excel?estado=in.(error,conflicto)&select=id,hoja,fila,estado,error,creado&order=id.desc&limit=20")) || [];
+  const primeraPendiente = (await bd("cola_excel?estado=eq.pendiente&select=creado,error&order=id&limit=1"))?.[0] || null;
+  return { pendientes, errores, conflictos, problemas, primeraPendiente };
+}
+
+// Botón del administrador: vuelve a intentar lo que falló y copia ya.
+async function procesarColaAhora() {
+  await bd("cola_excel?estado=eq.error", { method: "PATCH", body: { estado: "pendiente", intentos: 0, procesado: null } });
+  await bd("cola_excel?estado=eq.pendiente&procesado=not.is.null", { method: "PATCH", body: { procesado: null } });
+  const r = await procesarCola(80_000); // el dashboard espera hasta 120 s
+  return { ...r, ...(await estadoCola()) };
+}
+
+// Conflictos revisados a mano: se descartan (no se escriben en el Excel).
+async function descartarConflictos() {
+  await bd("cola_excel?estado=eq.conflicto", { method: "PATCH", body: { estado: "descartado" } });
+  return estadoCola();
 }
 
 // Una hoja migrada, fila por fila (celdas = {encabezado: valor}).
@@ -2044,12 +2060,29 @@ async function hojaComoTextoDesdeBD(hoja: string, estado: any) {
     if (campos[n]?.[1] === "hora") return "hora";
     return n === "% BATERIA" ? "porcentaje" : "";
   });
+  // DIAS / DIAS EN PIEZAS son fórmulas del Excel: aquí se calculan al
+  // mostrar (desde FECHA hasta FECHA C., o hasta hoy si no hay cierre).
+  const nombres = columnas.map((c) => normalizarEncabezado(c));
+  const iDias = nombres.findIndex((n) => n === "DIAS" || n === "DIAS EN PIEZAS");
+  const nombreFecha = columnas[nombres.indexOf("FECHA")];
+  const nombreCierre = columnas[nombres.indexOf("FECHA C.")];
+  const hoy = Math.floor(ahoraSerial());
+  const diaSerial = (v: Celda) => {
+    const iso = serialAFecha(v);
+    return iso ? Math.round((Date.parse(iso + "T00:00:00Z") - EPOCA_EXCEL) / 86400000) : null;
+  };
+
   const todas = await celdasDeHoja(hoja);
   // Fila del Excel de cada una (para la edición manual de emergencia).
   const filasExcel = todas.map((celdas) => Number(celdas.__fila) || 0);
   const filas = todas.map((celdas) =>
     columnas.map((c, i) => {
       const v = c ? celdas[c] ?? null : null;
+      if (i === iDias && nombreFecha) {
+        const inicio = diaSerial(celdas[nombreFecha] ?? null);
+        const fin = (nombreCierre && diaSerial(celdas[nombreCierre] ?? null)) || hoy;
+        return inicio === null ? texto(v) : String(Math.max(0, fin - inicio));
+      }
       if (tipos[i] === "fecha") {
         const iso = serialAFecha(v);
         return iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : texto(v);
@@ -2108,11 +2141,37 @@ async function filasPorImeiDesdeBD(hoja: string, imeis: string[]) {
   return filas.map((f) => f.celdas);
 }
 
-// ---- Edición manual de una celda (emergencia, cuentas de CORREOS_EDICION) ----
-// Escribe en el Excel (que sigue mandando) y en la base de datos. Antes
-// confirma que esa fila del Excel siga siendo del mismo equipo (mismo
-// IMEI): si alguien insertó o borró filas, la fila ya no es la misma.
+// ---- Edición manual (emergencia, cuentas de CORREOS_EDICION) ----
+// Se guarda en la base de datos; el Excel se actualiza por detrás.
 const COLUMNAS_NO_EDITABLES = ["DIAS", "DIAS EN PIEZAS"]; // fórmulas
+
+// Texto escrito en el dashboard -> valor y formato de la celda, según la columna.
+function convertirValor(hoja: string, columna: string, valorTexto: string): { valor: Celda; formato: string | null } {
+  const nombre = normalizarEncabezado(columna);
+  const tipo = HOJAS_BD[hoja].campos[nombre]?.[1];
+  if (valorTexto === "") return { valor: "", formato: null };
+  if (nombre.startsWith("FECHA") || tipo === "fecha") {
+    const m = valorTexto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (!m) throw new Error(`${columna}: la fecha debe ser dd/mm/aaaa.`);
+    const ms = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    const d = new Date(ms);
+    if (d.getUTCDate() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1) throw new Error(`${columna}: esa fecha no existe.`);
+    return { valor: Math.round((ms - EPOCA_EXCEL) / 86400000), formato: FMT_FECHA };
+  }
+  if (tipo === "hora") {
+    const m = valorTexto.match(/^(\d{1,2}):(\d{2})$/);
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error(`${columna}: la hora debe ser HH:MM.`);
+    return { valor: (Number(m[1]) * 60 + Number(m[2])) / 1440, formato: "hh:mm" };
+  }
+  if (nombre === "% BATERIA") {
+    const n = Number(valorTexto.replace("%", "").replace(",", "."));
+    if (isNaN(n)) throw new Error("% BATERIA debe ser un número (ej. 84 u 84%).");
+    return { valor: n > 1 ? n / 100 : n, formato: "0%" };
+  }
+  if (nombre === "IMEI" || nombre === "IMEI 2") return { valor: imeiCelda(valorTexto.replace(/\s+/g, "")), formato: FMT_IMEI };
+  if (/^\d{1,9}$/.test(valorTexto)) return { valor: Number(valorTexto), formato: null }; // ciclos, capacidad, N°…
+  return { valor: valorTexto.toUpperCase(), formato: null };
+}
 
 async function editarCelda(c: any) {
   const hoja = String(c.hoja || "");
@@ -2122,61 +2181,59 @@ async function editarCelda(c: any) {
   const imeiOriginal = String(c.imeiOriginal ?? "").replace(/\D/g, "");
   if (!HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
   if (!Number.isInteger(fila) || fila < 2) throw new Error("Fila inválida.");
-  const estado = await migradas(hoja);
-  if (!estado) throw new Error(`La hoja "${hoja}" todavía no está en la base de datos.`);
-  const cabecera: string[] = estado.columnas[hoja];
+  const cabecera = await cabeceraBD(hoja);
   const iCol = cabecera.findIndex((n) => n === columna);
   if (iCol === -1) throw new Error(`No existe la columna "${columna}" en "${hoja}".`);
-  const nombre = normalizarEncabezado(columna);
-  if (COLUMNAS_NO_EDITABLES.includes(nombre)) throw new Error(`"${columna}" es una fórmula: no se edita a mano.`);
-  const iImei = cabecera.findIndex((n) => normalizarEncabezado(n) === "IMEI");
+  if (COLUMNAS_NO_EDITABLES.includes(normalizarEncabezado(columna))) throw new Error(`"${columna}" es una fórmula: no se edita a mano.`);
+  const { valor, formato } = convertirValor(hoja, columna, valorTexto);
 
-  // Valor y formato según la columna.
-  let valor: Celda = valorTexto;
-  let formato: string | null = null;
-  const tipo = HOJAS_BD[hoja].campos[nombre]?.[1];
-  if (valorTexto === "") valor = "";
-  else if (nombre.startsWith("FECHA") || tipo === "fecha") {
-    const m = valorTexto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (!m) throw new Error("La fecha debe ser dd/mm/aaaa.");
-    const ms = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-    const d = new Date(ms);
-    if (d.getUTCDate() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1) throw new Error("Esa fecha no existe.");
-    valor = Math.round((ms - EPOCA_EXCEL) / 86400000);
-    formato = "dd/mm/yyyy";
-  } else if (tipo === "hora") {
-    const m = valorTexto.match(/^(\d{1,2}):(\d{2})$/);
-    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error("La hora debe ser HH:MM.");
-    valor = (Number(m[1]) * 60 + Number(m[2])) / 1440;
-    formato = "hh:mm";
-  } else if (nombre === "% BATERIA") {
-    const n = Number(valorTexto.replace("%", "").replace(",", "."));
-    if (isNaN(n)) throw new Error("% BATERIA debe ser un número (ej. 84 u 84%).");
-    valor = n > 1 ? n / 100 : n;
-    formato = "0%";
-  } else if (nombre === "IMEI" || nombre === "IMEI 2") {
-    valor = imeiCelda(valorTexto.replace(/\s+/g, ""));
-    formato = "0";
-  } else if (/^\d{1,9}$/.test(valorTexto)) {
-    valor = Number(valorTexto); // ciclos, capacidad, N°…
-  } else {
-    valor = valorTexto.toUpperCase();
-  }
-
-  return conSesion(async (libro) => {
-    // ¿Sigue siendo el mismo equipo?
-    if (iImei !== -1) {
-      const actual = await leerRango(libro, hoja, `${letraColumna(iImei + 1)}${fila}`);
-      const imeiExcel = texto(actual?.[0]?.[0]).replace(/\D/g, "");
-      if (imeiExcel !== imeiOriginal) {
-        throw new Error(`La fila ${fila} del Excel ya no es ese equipo (tiene IMEI "${imeiExcel || "vacío"}"). Presiona Actualizar y vuelve a intentar.`);
-      }
+  // ¿Sigue siendo el mismo equipo? (por si cambió desde que se cargó la tabla)
+  const iImei = indiceEnCabecera(cabecera, "IMEI");
+  const actual = (await bd(`${HOJAS_BD[hoja].tabla}?hoja=eq.${enc(hoja)}&fila=eq.${fila}&select=celdas`))?.[0];
+  if (!actual) throw new Error(`La fila ${fila} ya no existe. Presiona Actualizar y vuelve a intentar.`);
+  if (iImei !== -1) {
+    const imeiBD = digitos(actual.celdas?.[cabecera[iImei]] ?? null);
+    if (imeiBD !== imeiOriginal) {
+      throw new Error(`La fila ${fila} ya no es ese equipo (tiene IMEI "${imeiBD || "vacío"}"). Presiona Actualizar y vuelve a intentar.`);
     }
-    const direccion = `${letraColumna(iCol + 1)}${fila}`;
-    await escribirRango(libro, hoja, direccion, [[valor]], [[formato]]);
-    await reflejarEnBD(hoja, new Map([[fila, [valor]]]), iCol).catch(avisarFalloReflejo);
-    return { ok: true, hoja, fila, columna };
-  });
+  }
+  await guardar(hoja, { actualizar: [{ fila, valores: { [iCol]: valor }, formatos: formato ? { [iCol]: formato } : {} }] });
+  return { ok: true, hoja, fila, columna };
+}
+
+// Fila nueva escrita a mano en Equipos ({columna: texto}). FECHA vacía =
+// hoy; N° y DIAS EN PIEZAS se ponen solos.
+async function agregarFila(c: any) {
+  const hoja = String(c.hoja || "");
+  if (!HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
+  const cabecera = await cabeceraBD(hoja);
+  const entrada: Record<string, unknown> = c.valores && typeof c.valores === "object" ? c.valores : {};
+  const valores: Valores = {};
+  const formatos: Formatos = {};
+  for (const [columna, bruto] of Object.entries(entrada)) {
+    const t = String(bruto ?? "").trim();
+    if (!t || COLUMNAS_NO_EDITABLES.includes(normalizarEncabezado(columna))) continue;
+    const j = cabecera.findIndex((n) => n === columna);
+    if (j === -1) throw new Error(`No existe la columna "${columna}" en "${hoja}".`);
+    const { valor, formato } = convertirValor(hoja, columna, t);
+    valores[j] = valor;
+    if (formato) formatos[j] = formato;
+  }
+  const iImei = indiceEnCabecera(cabecera, "IMEI");
+  if (iImei !== -1 && valores[iImei] === undefined) throw new Error("Falta el IMEI.");
+  const iFecha = indiceEnCabecera(cabecera, "FECHA");
+  if (iFecha !== -1 && valores[iFecha] === undefined) {
+    valores[iFecha] = Math.floor(ahoraSerial());
+    formatos[iFecha] = HOJAS_CON_TABLA.includes(hoja) ? FMT_FECHA_TABLA : FMT_FECHA;
+  }
+  const iNumero = indiceEnCabecera(cabecera, "N°", "Nº");
+  if (iNumero !== -1 && valores[iNumero] === undefined) valores[iNumero] = (await ultimoNumero(hoja)) + 1;
+  if (hoja === HOJA_PIEZA && iFecha !== -1) {
+    const iDias = indiceEnCabecera(cabecera, "DIAS EN PIEZAS");
+    if (iDias !== -1) valores[iDias] = formulaDiasEnPiezas(iFecha);
+  }
+  const [fila] = await guardar(hoja, { nuevas: [{ valores, formatos }] });
+  return { ok: true, hoja, fila };
 }
 
 // Correo de la cuenta que llama (del token de Supabase).

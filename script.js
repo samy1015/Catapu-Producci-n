@@ -218,7 +218,7 @@ async function llamarExcel(parametros = {}, cuerpo = null) {
     if (!respuesta.ok) throw new Error(datos.message || datos.msg || `Error ${respuesta.status}`);
     return datos;
   } catch (error) {
-    if (error.name === "AbortError") throw new Error("Excel no respondió a tiempo.");
+    if (error.name === "AbortError") throw new Error("El servidor no respondió a tiempo.");
     throw error;
   } finally {
     clearTimeout(temporizador);

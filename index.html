@@ -458,13 +458,22 @@
             <span class="refresh-icon">↻</span> Actualizar
           </button>
           <!-- Solo la cuenta administradora (auth.js quita .solo-admin al resto) -->
-          <button type="button" class="btn-refresh solo-admin" id="eq-btn-sincronizar"
-                  title="Copia las hojas del Excel a la base de datos (solo lo que cambió)">
-            Sincronizar Excel → BD
+          <button type="button" class="btn-refresh solo-admin" id="eq-btn-cola"
+                  title="La base de datos manda: así va la copia de los cambios al Excel">
+            Excel: revisando…
           </button>
         </div>
       </header>
-      <p class="status-line solo-admin" id="eq-sync-status" hidden></p>
+      <!-- Estado de la copia al Excel (solo administrador, ver equipos.js) -->
+      <div class="eq-cola solo-admin" id="eq-cola" hidden>
+        <p class="eq-cola-texto" id="eq-cola-texto"></p>
+        <ul class="eq-cola-problemas" id="eq-cola-problemas"></ul>
+        <div class="eq-cola-acciones">
+          <button type="button" class="btn-refresh" id="eq-cola-enviar">Enviar pendientes al Excel</button>
+          <button type="button" class="btn-refresh" id="eq-cola-descartar" hidden
+                  title="Ya los revisaste y corregiste a mano en el Excel: dejan de aparecer">Descartar conflictos</button>
+        </div>
+      </div>
 
       <!-- Subpestañas: una por hoja (ver equipos.js) -->
       <nav class="subpestanas" role="tablist" aria-label="Hojas de equipos">
@@ -521,10 +530,23 @@
               <span class="eq-en-vivo" id="eq-en-vivo">Cargando…</span>
             </div>
           </div>
-          <p class="eq-aviso-edicion solo-edicion" id="eq-aviso-edicion" hidden>
-            Modo edición: haz clic en una celda, cambia el valor y presiona Enter (Esc cancela).
-            Se guarda en el Excel y en la base de datos. Fechas como dd/mm/aaaa.
-          </p>
+          <div class="eq-aviso-edicion solo-edicion" id="eq-aviso-edicion" hidden>
+            <p>
+              Modo edición: haz clic en una celda, cambia el valor y presiona Enter (Esc cancela).
+              Se guarda en la base de datos y el Excel se actualiza solo. Fechas como dd/mm/aaaa, horas como HH:MM.
+            </p>
+            <button type="button" class="btn-refresh" id="eq-btn-agregar-fila">+ Agregar fila</button>
+          </div>
+          <!-- Fila nueva escrita a mano (modo edición, ver equipos.js) -->
+          <form class="eq-nueva-fila" id="eq-nueva-fila" hidden>
+            <p class="eq-nueva-fila-titulo" id="eq-nueva-fila-titulo">Fila nueva</p>
+            <div class="eq-nueva-fila-campos" id="eq-nueva-fila-campos"></div>
+            <div class="eq-nueva-fila-acciones">
+              <button type="submit" class="btn-refresh eq-filtro-aceptar">Guardar fila</button>
+              <button type="button" class="btn-refresh" id="eq-nueva-fila-cancelar">Cancelar</button>
+              <span class="status-line" id="eq-nueva-fila-status"></span>
+            </div>
+          </form>
           <div class="eq-tabla-contenedor">
             <table class="data-table" id="eq-tabla">
               <thead></thead>

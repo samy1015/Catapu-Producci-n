@@ -3393,6 +3393,95 @@ main {
   font: inherit;
 }
 
+.eq-aviso-edicion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.eq-aviso-edicion p {
+  margin: 0;
+  flex: 1 1 320px;
+}
+
+/* Fila nueva (modo edición) */
+.eq-nueva-fila {
+  margin: 0 0 14px;
+  padding: 14px;
+  border: 1px dashed var(--bad);
+  border-radius: 8px;
+}
+
+.eq-nueva-fila-titulo {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+.eq-nueva-fila-campos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.eq-nueva-fila-campos .search-box {
+  width: 100%;
+  min-width: 0;
+}
+
+.eq-nueva-fila-acciones {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.eq-aviso-edicion[hidden] {
+  display: none;
+}
+
+/* Copia al Excel (administrador) */
+#eq-btn-cola.is-alerta {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.eq-cola {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--panel-alt);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 13px;
+}
+
+.eq-cola-texto {
+  margin: 0;
+}
+
+.eq-cola-problemas {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  max-height: 180px;
+  overflow-y: auto;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.eq-cola-problemas:empty {
+  display: none;
+}
+
+.eq-cola-acciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 /* Filtros de columna (como en Excel) */
 .eq-th {
   display: inline-flex;

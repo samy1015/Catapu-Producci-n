@@ -83,7 +83,7 @@
       console.error(error);
       if (esActivo()) {
         mostrarError(`No se pudo cargar ${TITULOS[hojaActiva]}. (${error.message})`);
-        ui.enVivo.textContent = "Sin conexión con el Excel";
+        ui.enVivo.textContent = "Sin conexión con el servidor";
       }
     } finally {
       estado.enCurso = false;
@@ -417,11 +417,12 @@
   });
 
   // ----------------------------------------------------------
-  // Edición manual (emergencia, solo administrador)
+  // Edición manual (emergencia, cuentas de CORREOS_EDICION en auth.js)
   // ----------------------------------------------------------
-  // Clic en una celda -> se vuelve un campo; Enter guarda (Excel + base de
-  // datos), Esc cancela. La función confirma antes que esa fila del Excel
-  // siga siendo el mismo equipo (mismo IMEI).
+  // Clic en una celda -> se vuelve un campo; Enter guarda en la base de
+  // datos (el Excel se actualiza solo, por detrás), Esc cancela. La
+  // función confirma antes que esa fila siga siendo el mismo equipo
+  // (mismo IMEI).
   const NO_EDITABLES = ["DIAS", "DIAS EN PIEZAS"]; // fórmulas
   const edicion = { activa: false, abierta: false, redibujarAlCerrar: false };
   const switchEdicion = document.getElementById("eq-modo-edicion");
@@ -432,6 +433,7 @@
       edicion.activa = switchEdicion.checked;
       if (avisoEdicion) avisoEdicion.hidden = !edicion.activa;
       ui.vista.classList.toggle("eq-en-edicion", edicion.activa);
+      if (!edicion.activa) cerrarNuevaFila();
       renderizarTabla();
     });
   }
@@ -441,6 +443,88 @@
     if (!celda || !edicion.activa || edicion.abierta) return;
     abrirCelda(celda);
   });
+
+  // ---- Agregar fila (modo edición) ----
+  // Un campo por columna de la hoja activa. FECHA vacía = hoy; N° y
+  // DIAS se ponen solos. Se guarda al final de la hoja.
+  const nueva = {
+    form: document.getElementById("eq-nueva-fila"),
+    titulo: document.getElementById("eq-nueva-fila-titulo"),
+    campos: document.getElementById("eq-nueva-fila-campos"),
+    cancelar: document.getElementById("eq-nueva-fila-cancelar"),
+    status: document.getElementById("eq-nueva-fila-status"),
+    boton: document.getElementById("eq-btn-agregar-fila"),
+    hoja: null,
+  };
+  const normalizar = (c) => c.trim().toUpperCase().replace(/\s+/g, " ");
+
+  function ayudaColumna(columna) {
+    const n = normalizar(columna);
+    if (n === "FECHA") return "dd/mm/aaaa (vacío = hoy)";
+    if (n.startsWith("FECHA")) return "dd/mm/aaaa";
+    if (n.startsWith("HORA")) return "HH:MM";
+    if (n === "% BATERIA") return "ej. 84";
+    if (n === "N°" || n === "Nº") return "automático";
+    if (n === "IMEI") return "obligatorio";
+    return "";
+  }
+
+  function cerrarNuevaFila() {
+    if (!nueva.form) return;
+    nueva.form.hidden = true;
+    nueva.campos.innerHTML = "";
+    nueva.status.textContent = "";
+    nueva.hoja = null;
+  }
+
+  function abrirNuevaFila() {
+    const datos = hojas[hojaActiva];
+    if (!datos || datos.error || !datos.editable) return;
+    nueva.hoja = hojaActiva;
+    nueva.titulo.textContent = `Fila nueva en ${TITULOS[hojaActiva]}`;
+    nueva.campos.innerHTML = datos.columnas
+      .filter((c) => c.trim() && !NO_EDITABLES.includes(normalizar(c)))
+      .map((c, k) => {
+        const ayuda = ayudaColumna(c);
+        return `<label class="control"><span class="control-label">${escaparHtml(c)}</span><input type="text" class="search-box" data-columna="${escaparHtml(c)}" id="eq-nf-${k}" autocomplete="off" placeholder="${escaparHtml(ayuda)}" /></label>`;
+      })
+      .join("");
+    nueva.status.textContent = "";
+    nueva.status.classList.remove("is-error");
+    nueva.form.hidden = false;
+    const primero = nueva.campos.querySelector("input");
+    if (primero) primero.focus();
+  }
+
+  if (nueva.form && nueva.boton) {
+    nueva.boton.addEventListener("click", () => (nueva.form.hidden ? abrirNuevaFila() : cerrarNuevaFila()));
+    nueva.cancelar.addEventListener("click", cerrarNuevaFila);
+    nueva.form.addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      const hoja = nueva.hoja;
+      const valores = {};
+      nueva.campos.querySelectorAll("input[data-columna]").forEach((campo) => {
+        if (campo.value.trim()) valores[campo.dataset.columna] = campo.value.trim();
+      });
+      const guardarBtn = nueva.form.querySelector('button[type="submit"]');
+      guardarBtn.disabled = true;
+      nueva.status.classList.remove("is-error");
+      nueva.status.textContent = "Guardando…";
+      try {
+        const datos = await llamarExcel({}, { accion: "agregarFila", hoja, valores });
+        cerrarNuevaFila();
+        mostrarError("");
+        cargarGrupo(grupoDe(hoja), { forzar: true });
+        ui.enVivo.textContent = `Fila ${datos.fila} agregada.`;
+      } catch (error) {
+        console.error(error);
+        nueva.status.textContent = `No se guardó. (${error.message})`;
+        nueva.status.classList.add("is-error");
+      } finally {
+        guardarBtn.disabled = false;
+      }
+    });
+  }
 
   function abrirCelda(celda) {
     const hoja = hojaActiva;
@@ -528,6 +612,7 @@
   function elegirHoja(hoja) {
     if (!TITULOS[hoja]) hoja = HOJA_DEVOLUCIONES;
     cerrarMenuFiltro();
+    if (hoja !== hojaActiva) cerrarNuevaFila();
     hojaActiva = hoja;
     ui.pestanas.forEach((boton) => {
       const activa = boton.dataset.hoja === hoja;
@@ -716,42 +801,87 @@
   });
 
   // ----------------------------------------------------------
-  // Sincronizar Excel -> base de datos (solo administrador)
+  // Copia al Excel (solo administrador)
   // ----------------------------------------------------------
-  // De a una hoja por llamada (2025, 2026 y REPARADOS tienen ~11 mil
-  // filas cada una). Se puede repetir: solo copia lo que cambió.
-  const HOJAS_A_SINCRONIZAR = ["2025", "2026", "EQUI. POR TEC.", "REPARADOS", "DEVOLUCIONES", "MUERTOS", "PIEZA", "REPARACION"];
-  const btnSincronizar = document.getElementById("eq-btn-sincronizar");
-  const syncStatus = document.getElementById("eq-sync-status");
-  if (btnSincronizar && syncStatus) {
-    btnSincronizar.addEventListener("click", async () => {
-      btnSincronizar.disabled = true;
-      syncStatus.hidden = false;
-      syncStatus.classList.remove("is-error");
-      const partes = [];
+  // La base de datos manda: cada cambio queda en una cola y la función lo
+  // copia al Excel por detrás. Aquí se ve cómo va (pendientes, errores y
+  // conflictos: filas que en el Excel ya no tienen el IMEI esperado,
+  // porque alguien lo editó a mano) y se puede forzar el envío.
+  const cola = {
+    boton: document.getElementById("eq-btn-cola"),
+    panel: document.getElementById("eq-cola"),
+    texto: document.getElementById("eq-cola-texto"),
+    problemas: document.getElementById("eq-cola-problemas"),
+    enviar: document.getElementById("eq-cola-enviar"),
+    descartar: document.getElementById("eq-cola-descartar"),
+  };
+
+  function mostrarCola(datos, extra = "") {
+    const { pendientes = 0, errores = 0, conflictos = 0, problemas = [] } = datos;
+    const alDia = !pendientes && !errores && !conflictos;
+    cola.boton.textContent = alDia ? "Excel: al día ✓" : `Excel: ${pendientes + errores} pendiente(s)${conflictos ? ` · ${conflictos} conflicto(s)` : ""}`;
+    cola.boton.classList.toggle("is-alerta", errores + conflictos > 0);
+    const partes = [];
+    if (alDia) partes.push("Todos los cambios ya están en el Excel.");
+    if (pendientes) partes.push(`${pendientes} cambio(s) esperando para copiarse al Excel.`);
+    if (errores) partes.push(`${errores} no se pudieron copiar tras varios intentos.`);
+    if (conflictos) partes.push(`${conflictos} conflicto(s): esas filas del Excel tienen otro IMEI (¿alguien lo editó a mano?). No se escribieron; corrígelas en el Excel y descártalas.`);
+    if (datos.primeraPendiente?.error) partes.push(`Último error: ${datos.primeraPendiente.error}`);
+    cola.texto.textContent = [extra, ...partes].filter(Boolean).join(" ");
+    cola.problemas.innerHTML = problemas
+      .map((p) => `<li><strong>${escaparHtml(p.hoja)}</strong> fila ${p.fila} · ${p.estado === "conflicto" ? "conflicto" : "error"}: ${escaparHtml(p.error || "")}</li>`)
+      .join("");
+    cola.descartar.hidden = !conflictos;
+  }
+
+  async function revisarCola() {
+    try {
+      mostrarCola(await llamarExcel({}, { accion: "estadoCola" }));
+    } catch (error) {
+      console.error(error);
+      cola.boton.textContent = "Excel: ?";
+      cola.texto.textContent = `No se pudo revisar la copia al Excel. (${error.message})`;
+    }
+  }
+
+  if (cola.boton && cola.panel) {
+    cola.boton.addEventListener("click", () => {
+      cola.panel.hidden = !cola.panel.hidden;
+      if (!cola.panel.hidden) revisarCola();
+    });
+    cola.enviar.addEventListener("click", async () => {
+      cola.enviar.disabled = true;
+      cola.texto.textContent = "Copiando al Excel… (puede tardar hasta un par de minutos)";
       try {
-        for (const hoja of HOJAS_A_SINCRONIZAR) {
-          syncStatus.textContent = `Copiando ${hoja} a la base de datos… ${partes.length ? "(" + partes.join(" · ") + ")" : ""}`;
-          const datos = await llamarExcel({}, { accion: "sincronizarExcel", hoja });
-          const r = datos.hojas?.[hoja];
-          if (r) partes.push(`${hoja}: ${r.filas} filas (${r.copiadas} copiadas${r.borradas ? `, ${r.borradas} borradas` : ""})`);
-        }
-        syncStatus.textContent = `Listo. ${partes.join(" · ")}.`;
-        // La vista ya puede leer todo de la base de datos.
-        cargarGrupo("chicas", { forzar: true });
-        ANUALES.forEach((hoja) => cargarGrupo(hoja, { forzar: true }));
+        const r = await llamarExcel({}, { accion: "procesarCola" });
+        const hecho = r.tomada
+          ? `Copiados ${r.escritas}.${r.errores?.length ? " Falló: " + r.errores.join(" · ") : ""}`
+          : "Ya se estaba copiando por detrás.";
+        mostrarCola(r, hecho);
       } catch (error) {
         console.error(error);
-        syncStatus.textContent = `No se pudo sincronizar. (${error.message})${partes.length ? " Hecho: " + partes.join(" · ") : ""}`;
-        syncStatus.classList.add("is-error");
+        cola.texto.textContent = `No se pudo copiar. (${error.message})`;
       } finally {
-        btnSincronizar.disabled = false;
+        cola.enviar.disabled = false;
       }
     });
+    cola.descartar.addEventListener("click", async () => {
+      if (!confirm("¿Ya corregiste esas filas a mano en el Excel? Se dejarán de mostrar y no se escribirán.")) return;
+      try {
+        mostrarCola(await llamarExcel({}, { accion: "descartarConflictos" }));
+      } catch (error) {
+        cola.texto.textContent = `No se pudo descartar. (${error.message})`;
+      }
+    });
+    // Cada minuto con la vista abierta.
+    setInterval(() => {
+      if (vistaVisible() && document.contains(cola.boton)) revisarCola();
+    }, 60_000);
   }
 
   // Al abrir la página se cargan todas las hojas (así ya están listas al entrar).
   cargadoresDeVista.equipos = () => {
+    if (cola.boton && document.contains(cola.boton)) revisarCola();
     cargarGrupo("chicas");
     ANUALES.forEach((hoja) => cargarGrupo(hoja));
   };
