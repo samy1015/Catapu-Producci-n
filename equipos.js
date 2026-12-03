@@ -18,7 +18,7 @@
   const HOJA_DEVOLUCIONES = "DEVOLUCIONES";
   const TITULOS = {
     DEVOLUCIONES: "Devoluciones", MUERTOS: "Muertos", PIEZA: "Pieza", REPARACION: "Reparación",
-    2026: "2026", 2025: "2025",
+    2026: "2026", 2025: "2025", "EQUI. POR TEC.": "Equi. por técnico",
   };
   // Grupos de carga: las 4 hojas chicas van juntas en una llamada; las
   // de los años (~11 mil filas cada una) van aparte, cada una con su

@@ -74,7 +74,7 @@ const HOJA_MUERTOS = "MUERTOS";
 const HOJA_REPARACION = "REPARACION"; // equipos que van a reparación (no confundir con REPARADOS)
 const HOJA_DEVOLUCIONES = "DEVOLUCIONES";
 // Pestañas que se pueden ver en la sección "Equipos" del dashboard.
-const HOJAS_EQUIPOS = [HOJA_DEVOLUCIONES, HOJA_MUERTOS, HOJA_PIEZA, HOJA_REPARACION];
+const HOJAS_EQUIPOS = [HOJA_ENTREGAS, HOJA_DEVOLUCIONES, HOJA_MUERTOS, HOJA_PIEZA, HOJA_REPARACION];
 // Las de los años también se ven ahí, pero son grandes (~11 mil filas):
 // el dashboard las pide aparte (&hojas=2026), una por llamada.
 const HOJAS_EQUIPOS_ANUALES = ["2026", "2025"];
