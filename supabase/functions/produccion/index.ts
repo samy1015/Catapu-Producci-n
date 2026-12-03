@@ -1226,7 +1226,8 @@ async function reparaciones(desde: string, hasta: string) {
 // se lee nada más. Si cambió, se lee la tabla entera en UNA llamada, como
 // texto ya formateado (fechas "1/12/2026", IMEI completo).
 async function hojasEquipos(etagCliente: string, hojasPedidas: string) {
-  const permitidas = [...HOJAS_EQUIPOS, ...HOJAS_EQUIPOS_ANUALES];
+  // REPARADOS (~11 mil filas) se pide aparte, como los años (&hojas=REPARADOS).
+  const permitidas = [...HOJAS_EQUIPOS, ...HOJAS_EQUIPOS_ANUALES, HOJA_REPARADOS];
   const nombres = hojasPedidas
     ? hojasPedidas.split(",").map((h) => h.trim().toUpperCase()).filter((h) => permitidas.includes(h))
     : HOJAS_EQUIPOS;

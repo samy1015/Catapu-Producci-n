@@ -18,12 +18,13 @@
   const HOJA_DEVOLUCIONES = "DEVOLUCIONES";
   const TITULOS = {
     DEVOLUCIONES: "Devoluciones", MUERTOS: "Muertos", PIEZA: "Pieza", REPARACION: "Reparación",
-    2026: "2026", 2025: "2025", "EQUI. POR TEC.": "Equi. por técnico",
+    2026: "2026", 2025: "2025", "EQUI. POR TEC.": "Equi. por técnico", REPARADOS: "Reparados",
   };
   // Grupos de carga: las 4 hojas chicas van juntas en una llamada; las
   // de los años (~11 mil filas cada una) van aparte, cada una con su
   // eTag, y en vivo solo se revisa la que se está mirando.
-  const ANUALES = ["2026", "2025"];
+  // REPARADOS también es grande (~11 mil filas): va aparte como los años.
+  const ANUALES = ["2026", "2025", "REPARADOS"];
   const grupoDe = (hoja) => (ANUALES.includes(hoja) ? hoja : "chicas");
   const grupos = {}; // grupo -> {etag, recibido, enCurso, forzarAlTerminar}
   ["chicas", ...ANUALES].forEach((g) => (grupos[g] = { etag: "", recibido: null, enCurso: false, forzarAlTerminar: false }));
