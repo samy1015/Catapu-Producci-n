@@ -818,6 +818,7 @@
     problemas: document.getElementById("eq-cola-problemas"),
     enviar: document.getElementById("eq-cola-enviar"),
     descartar: document.getElementById("eq-cola-descartar"),
+    recargar: document.getElementById("eq-cola-recargar"),
   };
 
   function mostrarCola(datos, extra = "") {
@@ -875,6 +876,28 @@
         mostrarCola(await llamarExcel({}, { accion: "descartarConflictos" }));
       } catch (error) {
         cola.texto.textContent = `No se pudo descartar. (${error.message})`;
+      }
+    });
+    // Alguien editó el Excel a mano: la hoja abierta se copia entera del
+    // Excel a la base de datos (lo de la base que el Excel no tenga se pierde).
+    cola.recargar?.addEventListener("click", async () => {
+      const hoja = hojaActiva;
+      const aviso =
+        `¿Recargar "${TITULOS[hoja]}" desde el Excel?\n\n` +
+        `Lo que hoy tiene el Excel en esa hoja reemplaza a lo de la base de datos, y sus conflictos se descartan. ` +
+        `Pide que nadie escanee ni edite esa hoja mientras tanto (puede tardar hasta un minuto).`;
+      if (!confirm(aviso)) return;
+      cola.recargar.disabled = true;
+      cola.texto.textContent = `Recargando "${TITULOS[hoja]}" desde el Excel…`;
+      try {
+        const r = await llamarExcel({}, { accion: "recargarDesdeExcel", hoja });
+        mostrarCola(r, `"${TITULOS[hoja]}" recargada desde el Excel: ${r.filas} filas${r.borradas ? `, ${r.borradas} quitadas de la base` : ""}.`);
+        cargarGrupo(grupoDe(hoja), { forzar: true });
+      } catch (error) {
+        console.error(error);
+        cola.texto.textContent = `No se pudo recargar. (${error.message})`;
+      } finally {
+        cola.recargar.disabled = false;
       }
     });
     // Cada minuto con la vista abierta.

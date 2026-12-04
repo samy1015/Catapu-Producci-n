@@ -41,6 +41,8 @@
 //        -> edición manual de emergencia en Equipos (cuentas de CORREOS_EDICION)
 //   POST {accion:"estadoCola" | "procesarCola" | "descartarConflictos"} -> copia al Excel
 //        (solo la cuenta administradora)
+//   POST {accion:"recargarDesdeExcel", hoja} -> el Excel vuelve a mandar en ESA hoja:
+//        se copia entera a su tabla (para cuando alguien la editó a mano). Solo administrador.
 //
 // LA BASE DE DATOS MANDA (supabase/bd_primero.sql): todo se lee y se
 // guarda en las tablas; cada cambio queda en cola_excel y se copia al
@@ -133,10 +135,11 @@ entorno.serve(async (req: Request) => {
     if (accion === "diagnostico") resultado = await diagnostico();
     else if (accion === "registrarEntregas") resultado = await registrarEntregas(cuerpo);
     else if (accion === "registrarPulidos") resultado = await registrarPulidos(cuerpo);
-    else if (accion === "estadoCola" || accion === "procesarCola" || accion === "descartarConflictos") {
+    else if (["estadoCola", "procesarCola", "descartarConflictos", "recargarDesdeExcel"].includes(accion)) {
       if (correoDelToken(req) !== CORREO_ADMIN) return responder({ error: "Solo la cuenta administradora puede ver la copia al Excel." }, 403);
       resultado = accion === "estadoCola" ? await estadoCola()
         : accion === "procesarCola" ? await procesarColaAhora()
+        : accion === "recargarDesdeExcel" ? await recargarDesdeExcel(String(cuerpo.hoja || ""))
         : await descartarConflictos();
     }
     else if (accion === "editarCelda" || accion === "agregarFila") {
@@ -2051,6 +2054,79 @@ async function procesarColaAhora() {
 async function descartarConflictos() {
   await bd("cola_excel?estado=eq.conflicto", { method: "PATCH", body: { estado: "descartado" } });
   return estadoCola();
+}
+
+// ---- Recargar una hoja desde el Excel (solo administrador) ----
+// Para cuando alguien editó el Excel a mano: esa hoja del Excel pasa
+// entera a su tabla (lo que el Excel no tiene se borra de la tabla) y sus
+// conflictos se descartan (ganó el Excel). No se hace si esa hoja tiene
+// cambios aún sin copiar al Excel: se perderían.
+async function recargarDesdeExcel(hoja: string) {
+  hoja = hoja.trim().toUpperCase();
+  if (!HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
+  const inicio = Date.now();
+  const pendientes = (await bd(`cola_excel?hoja=eq.${enc(hoja)}&estado=in.(pendiente,error)&select=id`)) || [];
+  if (pendientes.length) {
+    throw new Error(`"${hoja}" tiene ${pendientes.length} cambio(s) del dashboard que aún no llegan al Excel. Presiona "Enviar pendientes al Excel" y vuelve a intentar.`);
+  }
+  // El mismo candado que la cola: nadie copia al Excel mientras tanto.
+  const tomado = await bd(
+    `sync_estado?clave=eq.cola&or=(bloqueado_hasta.is.null,bloqueado_hasta.lt.${enc(new Date().toISOString())})`,
+    { method: "PATCH", prefer: "return=representation", body: { bloqueado_hasta: new Date(Date.now() + 3 * 60_000).toISOString() } },
+  );
+  if (!tomado?.length) throw new Error("Se está copiando la cola al Excel en este momento. Intenta en un minuto.");
+  try {
+    const { tabla } = HOJAS_BD[hoja];
+    const { cabecera, registros } = await leerHojaParaBD(await rutaLibro(), hoja);
+    const enBD: { fila: number }[] = [];
+    for (let desde = 0; ; desde += 1000) {
+      const tanda: { fila: number }[] = (await bd(`${tabla}?hoja=eq.${enc(hoja)}&select=fila&order=fila&offset=${desde}&limit=1000`)) || [];
+      enBD.push(...tanda);
+      if (tanda.length < 1000) break;
+    }
+    const presentes = new Set(registros.map((r) => Number(r.fila)));
+    const sobran = enBD.map((f) => f.fila).filter((f) => !presentes.has(f));
+    for (let i = 0; i < registros.length; i += 500) {
+      await bd(`${tabla}?on_conflict=hoja,fila`, {
+        method: "POST", body: registros.slice(i, i + 500), prefer: "resolution=merge-duplicates,return=minimal",
+      });
+    }
+    for (let i = 0; i < sobran.length; i += 300) {
+      await bd(`${tabla}?hoja=eq.${enc(hoja)}&fila=in.(${sobran.slice(i, i + 300).join(",")})`, { method: "DELETE" });
+    }
+    // Encabezados (por si cambiaron columnas), versión nueva y conflictos descartados.
+    const estado = (await bd("sync_estado?clave=eq.anuales&select=columnas"))?.[0];
+    const version = Date.now();
+    await bd("sync_estado?clave=eq.anuales", {
+      method: "PATCH", body: { columnas: { ...(estado?.columnas || {}), [hoja]: cabecera }, version },
+    });
+    await bd(`cola_excel?hoja=eq.${enc(hoja)}&estado=eq.conflicto`, { method: "PATCH", body: { estado: "descartado" } });
+    await avisarCambio([hoja], version);
+    return { ok: true, hoja, filas: registros.length, borradas: sobran.length, ms: Date.now() - inicio, ...(await estadoCola()) };
+  } finally {
+    await bd("sync_estado?clave=eq.cola", { method: "PATCH", body: { bloqueado_hasta: null } }).catch(() => {});
+  }
+}
+
+// Hoja completa del Excel -> encabezados (alineados desde la columna A) y
+// registros. La fila de encabezados es la primera (de las 6 primeras)
+// que tiene "IMEI".
+async function leerHojaParaBD(libro: string, hoja: string) {
+  const r = await graph(`${rutaHoja(libro, hoja)}/usedRange(valuesOnly=true)?$select=address,values`);
+  const m = String(r.address).match(/!\$?([A-Z]+)\$?(\d+)/);
+  const colInicio = m ? numeroColumna(m[1]) : 1, filaInicio = m ? Number(m[2]) : 1;
+  const relleno: Celda[] = new Array(colInicio - 1).fill(null);
+  const valores = (r.values || []) as Celda[][];
+  const iCabecera = valores.slice(0, 6).findIndex((f) => f.some((c) => normalizarEncabezado(c) === "IMEI"));
+  if (iCabecera === -1) throw new Error(`No se encontró la fila de encabezados (con IMEI) en "${hoja}".`);
+  const cabecera = [...relleno.map(() => ""), ...valores[iCabecera].map((c) => texto(c))];
+  const registros = [];
+  for (let i = iCabecera + 1; i < valores.length; i++) {
+    if (!valores[i].some((v) => texto(v) !== "")) continue;
+    const registro = filaABD(hoja, filaInicio + i, cabecera, [...relleno, ...valores[i]]);
+    if (registro) registros.push(registro);
+  }
+  return { cabecera, registros };
 }
 
 // Una hoja migrada, fila por fila (celdas = {encabezado: valor}).
