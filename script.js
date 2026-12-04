@@ -1459,6 +1459,12 @@ async function aceptarEscaneo() {
           problemaOtras = true;
         }
       }
+      // Los que salieron a ENCAJE desde PIEZA / REPARACION se quitan de esas hojas.
+      if (typeof datos.retirados === "number" && datos.retirados) otras += ` ${datos.retirados} quitado(s) de PIEZA / REPARACION.`;
+      else if (datos.retirados?.error) {
+        otras += ` No se pudo quitar de PIEZA / REPARACION (${datos.retirados.error}).`;
+        problemaOtras = true;
+      }
       el.escaneoStatus.textContent = `${datos.cerrados.length} cerrado(s).${reparados}${otras}${taller}${aviso}`;
       if (datos.noEncontrados.length || problemaTaller || problemaOtras) el.escaneoStatus.classList.add("is-error");
     }
@@ -1577,6 +1583,7 @@ const TIPOS_MOVIMIENTO = {
   pieza: { icono: '<rect x="4" y="7" width="16" height="12" rx="2"/><path d="M9 7V5h6v2"/>', clase: "is-aviso" },
   muerto: { icono: '<path d="M7 7l10 10M17 7L7 17"/>', clase: "is-mal" },
   devolucion: { icono: '<path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2"/>', clase: "is-aviso" },
+  salida: { icono: '<path d="M10 5H5v14h5M14 8l4 4-4 4M18 12H9"/>', clase: "" },
 };
 
 let contadorRecorridos = 0;
@@ -1636,6 +1643,7 @@ function unirRecorrido(pasosBase, movimientos) {
       reparacion: [destinoEs("REPARAC"), "~7", "23:59"],
       pieza: [destinoEs("PIEZA"), "~7", "23:59"],
       muerto: [destinoEs("MUERTO"), "~7", "23:59"],
+      salida: [(e) => destinoEs("ENCAJE")(e) || destinoEs("MUERTO")(e), "~7", "23:59"], // salió de PIEZA / REPARACION
     };
     const inicio = { ingreso: "00:00~1", devolucion: "00:00~2", pulido: "00:00~3" };
     if (inicio[tipo]) return `${fecha} ${inicio[tipo]}`;

@@ -31,7 +31,8 @@
 //           hubo reparación), PIEZA / MUERTOS (según el destino) y "2026"
 //           (chequeo/batería si es LOTE+ENCAJE; solo batería si es LOTE con
 //           otro destino salvo MUERTOS; mensaje; mancha de cámara). MUERTOS
-//           solo escribe su hoja. y REPARACION (destino Reparación)
+//           solo escribe su hoja. y REPARACION (destino Reparación). Con destino
+//           ENCAJE o MUERTOS, el equipo se borra de PIEZA y REPARACION (retirarDeEspera)
 //   POST {accion:"registrarPulidos", pulidor, imeis}  -> pestaña "2026": PULIDOR + FECHA DE PULIDO
 //   ?accion=hojasEquipos[&hojas=2026,2025][&etag=X]   (sin &hojas: las 4 de abajo)
 //        -> las tablas de DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (texto tal
@@ -914,6 +915,9 @@ async function cerrarEquipos(items: ItemCierre[]) {
   const piezas = aPieza.length ? await intentar(() => anotarPiezas(aPieza)) : 0;
   const muertos = aMuertos.length ? await intentar(() => anotarMuertos(aMuertos)) : 0;
   const enReparacion = aReparacion.length ? await intentar(() => anotarEnReparacion(aReparacion)) : 0;
+  // Los que salen a ENCAJE o a MUERTOS ya no están en PIEZA ni en REPARACION: se quitan de ahí.
+  const salen = items.filter((i) => cerrados.includes(i.imei) && DESTINOS_QUE_RETIRAN.includes(sinTildes(i.destino)));
+  const retirados = salen.length ? await intentar(() => retirarDeEspera(salen)) : 0;
 
   // Lo de "2026" va al final y aparte: si falla, el cierre ya quedó
   // guardado y solo se avisa.
@@ -925,7 +929,7 @@ async function cerrarEquipos(items: ItemCierre[]) {
       taller = { error: (err as Error).message };
     }
   }
-  return { ok: true, cerrados, noEncontrados, reparados: reparaciones.length, piezas, muertos, enReparacion, taller };
+  return { ok: true, cerrados, noEncontrados, reparados: reparaciones.length, piezas, muertos, enReparacion, retirados, taller };
 }
 
 function sinTildes(v: string) {
@@ -1173,6 +1177,37 @@ async function anotarEnReparacion(equipos: { item: ItemCierre; tecnico: string }
     v[col("FALLA")] = item.falla;
     v[col("RESPONSABLE")] = tecnico;
   }, { FECHA: FMT_FECHA_TABLA, IMEI: FMT_IMEI });
+}
+
+// Equipos que salen a ENCAJE o MUERTOS: se borran sus filas de PIEZA y REPARACION
+// (rpc borrar_fila, supabase/borrar_filas.sql: las filas de abajo suben
+// una, como en el Excel, y el borrado se copia al Excel por la cola). De
+// abajo hacia arriba, para que las filas que faltan no se muevan.
+const HOJAS_EN_ESPERA = [HOJA_PIEZA, HOJA_REPARACION];
+const DESTINOS_QUE_RETIRAN = ["ENCAJE", "MUERTOS"];
+async function retirarDeEspera(items: ItemCierre[]) {
+  // IMEI -> destino (queda como motivo en filas_borradas).
+  const destinoDe = new Map(items.map((i) => [i.imei, sinTildes(i.destino)]));
+  const buscados = [...destinoDe.keys()];
+  let total = 0;
+  const cambiadas: string[] = [];
+  for (const hoja of HOJAS_EN_ESPERA) {
+    if (!(await migradas(hoja))) continue;
+    const { tabla } = HOJAS_BD[hoja];
+    const filas: { fila: number; imei: string }[] =
+      (await bd(`${tabla}?hoja=eq.${enc(hoja)}&imei=in.(${listaPostgrest(buscados)})&select=fila,imei&order=fila.desc`)) || [];
+    for (const f of filas) {
+      const borrada = await bd("rpc/borrar_fila", {
+        method: "POST", body: { p_tabla: tabla, p_hoja: hoja, p_fila: f.fila, p_imei: f.imei, p_motivo: destinoDe.get(f.imei) || "" },
+      });
+      if (borrada) {
+        total++;
+        if (!cambiadas.includes(hoja)) cambiadas.push(hoja);
+      }
+    }
+  }
+  if (cambiadas.length) await hayCambios(cambiadas);
+  return total;
 }
 
 // ------------------------------------------------------------
@@ -1435,6 +1470,22 @@ async function recorrido(imeisTexto: string) {
         for (const celdas of await filasPorImeiDesdeBD(hoja, imeis)) {
           const dato = lectorCeldas(celdas);
           movimientos.push(...convertir(dato, (...nombres) => serialAFecha(dato(...nombres)) || ""));
+        }
+        // PIEZA / REPARACION: las filas que se borraron al salir a ENCAJE (y cuándo salió).
+        if (HOJAS_EN_ESPERA.includes(hoja)) {
+          const borradas: { celdas: Record<string, Celda>; borrado: string; motivo: string | null }[] =
+            (await bd(`filas_borradas?hoja=eq.${enc(hoja)}&imei=in.(${listaPostgrest(imeis)})&select=celdas,borrado,motivo&order=id`)
+              .catch(() => [])) || [];
+          for (const b of borradas) {
+            const dato = lectorCeldas(b.celdas);
+            movimientos.push(...convertir(dato, (...nombres) => serialAFecha(dato(...nombres)) || ""));
+            const lima = new Date(Date.parse(b.borrado) + DESFASE_LIMA_MS).toISOString();
+            movimientos.push({
+              fecha: lima.slice(0, 10), hora: "", tipo: "salida",
+              titulo: hoja === HOJA_PIEZA ? "Salió de piezas" : "Salió de reparación",
+              detalle: b.motivo ? `Destino: ${b.motivo}` : "", quien: "",
+            });
+          }
         }
         return movimientos;
       }
@@ -1765,13 +1816,18 @@ async function guardar(hoja: string, { actualizar = [], nuevas = [] }: { actuali
 
   if (cola.length) {
     await bd("cola_excel", { method: "POST", body: cola, prefer: "return=minimal" });
-    // El "en vivo" de Equipos ve que cambió algo.
-    const version = Date.now();
-    await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { version } });
-    await avisarCambio([hoja], version);
-    procesarColaEnSegundoPlano();
+    await hayCambios([hoja]);
   }
   return filasNuevas;
+}
+
+// Después de guardar: versión nueva (el "en vivo" ve que cambió algo),
+// aviso a los dashboards y copia al Excel por detrás.
+async function hayCambios(hojas: string[]) {
+  const version = Date.now();
+  await bd("sync_estado?clave=eq.anuales", { method: "PATCH", body: { version } });
+  await avisarCambio(hojas, version);
+  procesarColaEnSegundoPlano();
 }
 
 // ---- En vivo ----
@@ -1809,7 +1865,7 @@ async function versionBD(desde: string) {
 
 // ---- Cola hacia el Excel ----
 type OpCola = {
-  id: number; hoja: string; fila: number; nueva: boolean; imei: string;
+  id: number; hoja: string; fila: number; nueva: boolean; borrar?: boolean; imei: string;
   valores: Record<string, Celda>; formatos: Record<string, string>; intentos: number; procesado: string | null;
 };
 // Hojas con tabla de Excel: las filas nuevas después del final de la
@@ -1912,7 +1968,8 @@ async function marcarFallo(ops: OpCola[], mensaje: string) {
   const porIntentos = new Map<number, number[]>();
   for (const op of ops) porIntentos.set(op.intentos + 1, [...(porIntentos.get(op.intentos + 1) || []), op.id]);
   for (const [intentos, ids] of porIntentos) {
-    await bd(`cola_excel?id=in.(${ids.join(",")})`, {
+    // Solo lo que sigue pendiente (lo de antes del fallo ya quedó hecho).
+    await bd(`cola_excel?id=in.(${ids.join(",")})&estado=eq.pendiente`, {
       method: "PATCH",
       body: { intentos, error: mensaje, procesado: new Date().toISOString(), estado: intentos >= MAX_INTENTOS ? "error" : "pendiente" },
     });
@@ -1924,6 +1981,57 @@ async function marcarFallo(ops: OpCola[], mensaje: string) {
 // tener el IMEI que tenía en la base de datos, y una fila nueva debe
 // estar vacía. Si no, ese cambio queda como "conflicto" y no se escribe.
 async function escribirOpsEnExcel(libro: string, hoja: string, ops: OpCola[]) {
+  // Un borrado mueve las filas de abajo: lo de antes se escribe primero,
+  // luego el borrado, y después lo siguiente (que ya usa la fila nueva).
+  const total = { escritas: 0, conflictos: 0 };
+  let tanda: OpCola[] = [];
+  const sumar = (r: { escritas: number; conflictos: number }) => {
+    total.escritas += r.escritas;
+    total.conflictos += r.conflictos;
+  };
+  for (const op of ops) {
+    if (!op.borrar) {
+      tanda.push(op);
+      continue;
+    }
+    if (tanda.length) sumar(await escribirTandaEnExcel(libro, hoja, tanda));
+    tanda = [];
+    sumar(await borrarFilaEnExcel(libro, hoja, op));
+  }
+  if (tanda.length) sumar(await escribirTandaEnExcel(libro, hoja, tanda));
+  return total;
+}
+
+// Borra en el Excel la fila de la tabla (solo sus columnas; las de abajo
+// suben), si todavía tiene el IMEI esperado. Si no, queda en conflicto.
+async function borrarFilaEnExcel(libro: string, hoja: string, op: OpCola) {
+  const iImei = indiceEnCabecera(await cabeceraBD(hoja), "IMEI");
+  const ahora = new Date().toISOString();
+  if (iImei !== -1) {
+    const letra = letraColumna(iImei + 1);
+    const actual = digitos((await leerRango(libro, hoja, `${letra}${op.fila}:${letra}${op.fila}`))[0]?.[0] ?? null);
+    if (actual !== op.imei) {
+      await bd(`cola_excel?id=eq.${op.id}`, {
+        method: "PATCH",
+        body: {
+          estado: "conflicto", procesado: ahora,
+          error: `Para borrar: en el Excel la fila ${op.fila} tiene el IMEI "${actual || "vacío"}" y se esperaba "${op.imei || "vacío"}": no se borró.`,
+        },
+      });
+      return { escritas: 0, conflictos: 1 };
+    }
+  }
+  if (!HOJAS_CON_TABLA.includes(hoja)) throw new Error(`Solo se pueden borrar filas en hojas con tabla ("${hoja}" no tiene).`);
+  const tabla = await infoTabla(libro, hoja);
+  if (op.fila > tabla.filaFin) throw new Error(`La fila ${op.fila} está fuera de la tabla de "${hoja}" (termina en ${tabla.filaFin}).`);
+  const direccion = `${letraColumna(tabla.colInicio)}${op.fila}:${letraColumna(tabla.colInicio + tabla.ancho - 1)}${op.fila}`;
+  await graph(`${rangoUrl(libro, hoja, direccion)}/delete`, { method: "POST", body: { shift: "Up" } });
+  await bd(`cola_excel?id=eq.${op.id}`, { method: "PATCH", body: { estado: "hecho", procesado: ahora, error: null } });
+  return { escritas: 1, conflictos: 0 };
+}
+
+// Escribe en el Excel una tanda de cambios (sin borrados) de una hoja.
+async function escribirTandaEnExcel(libro: string, hoja: string, ops: OpCola[]) {
   const cabecera = await cabeceraBD(hoja);
   const ancho = cabecera.length;
   const iImei = indiceEnCabecera(cabecera, "IMEI");
