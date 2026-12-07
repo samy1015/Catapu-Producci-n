@@ -39,6 +39,7 @@
 //           como se ve), leídas en paralelo. Si el archivo no cambió desde
 //           `etag`, solo {sinCambios:true} (para el "en vivo").
 //   POST {accion:"editarCelda", hoja, fila, columna, valor, imeiOriginal} / {accion:"agregarFila", hoja, valores}
+//        / {accion:"borrarFila", hoja, fila, imeiOriginal} (la fila entera; las de abajo suben)
 //        -> edición manual de emergencia en Equipos (cuentas de CORREOS_EDICION)
 //   POST {accion:"estadoCola" | "procesarCola" | "descartarConflictos"} -> copia al Excel
 //        (solo la cuenta administradora)
@@ -143,9 +144,12 @@ entorno.serve(async (req: Request) => {
         : accion === "recargarDesdeExcel" ? await recargarDesdeExcel(String(cuerpo.hoja || ""))
         : await descartarConflictos();
     }
-    else if (accion === "editarCelda" || accion === "agregarFila") {
-      if (!CORREOS_EDICION.includes(correoDelToken(req))) return responder({ error: "Tu cuenta no tiene permiso para editar." }, 403);
-      resultado = accion === "editarCelda" ? await editarCelda(cuerpo) : await agregarFila(cuerpo);
+    else if (accion === "editarCelda" || accion === "agregarFila" || accion === "borrarFila") {
+      const correo = correoDelToken(req);
+      if (!CORREOS_EDICION.includes(correo)) return responder({ error: "Tu cuenta no tiene permiso para editar." }, 403);
+      resultado = accion === "editarCelda" ? await editarCelda(cuerpo)
+        : accion === "agregarFila" ? await agregarFila(cuerpo)
+        : await borrarFila(cuerpo, correo);
     }
     else if (accion === "version") resultado = await versionBD(String(p.desde || ""));
     else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""), String(p.hojas || ""));
@@ -1476,7 +1480,8 @@ async function recorrido(imeisTexto: string) {
           const borradas: { celdas: Record<string, Celda>; borrado: string; motivo: string | null }[] =
             (await bd(`filas_borradas?hoja=eq.${enc(hoja)}&imei=in.(${listaPostgrest(imeis)})&select=celdas,borrado,motivo&order=id`)
               .catch(() => [])) || [];
-          for (const b of borradas) {
+          // Las borradas a mano (eran un error) no se muestran.
+          for (const b of borradas.filter((x) => !String(x.motivo || "").startsWith("MANUAL"))) {
             const dato = lectorCeldas(b.celdas);
             movimientos.push(...convertir(dato, (...nombres) => serialAFecha(dato(...nombres)) || ""));
             const lima = new Date(Date.parse(b.borrado) + DESFASE_LIMA_MS).toISOString();
@@ -2002,8 +2007,8 @@ async function escribirOpsEnExcel(libro: string, hoja: string, ops: OpCola[]) {
   return total;
 }
 
-// Borra en el Excel la fila de la tabla (solo sus columnas; las de abajo
-// suben), si todavía tiene el IMEI esperado. Si no, queda en conflicto.
+// Borra la fila en el Excel (en hojas con tabla, solo sus columnas; las
+// de abajo suben), si todavía tiene el IMEI esperado. Si no, queda en conflicto.
 async function borrarFilaEnExcel(libro: string, hoja: string, op: OpCola) {
   const iImei = indiceEnCabecera(await cabeceraBD(hoja), "IMEI");
   const ahora = new Date().toISOString();
@@ -2021,10 +2026,13 @@ async function borrarFilaEnExcel(libro: string, hoja: string, op: OpCola) {
       return { escritas: 0, conflictos: 1 };
     }
   }
-  if (!HOJAS_CON_TABLA.includes(hoja)) throw new Error(`Solo se pueden borrar filas en hojas con tabla ("${hoja}" no tiene).`);
-  const tabla = await infoTabla(libro, hoja);
-  if (op.fila > tabla.filaFin) throw new Error(`La fila ${op.fila} está fuera de la tabla de "${hoja}" (termina en ${tabla.filaFin}).`);
-  const direccion = `${letraColumna(tabla.colInicio)}${op.fila}:${letraColumna(tabla.colInicio + tabla.ancho - 1)}${op.fila}`;
+  // Hoja con tabla: solo las columnas de la tabla. Sin tabla: la fila entera.
+  let direccion = `${op.fila}:${op.fila}`;
+  if (HOJAS_CON_TABLA.includes(hoja)) {
+    const tabla = await infoTabla(libro, hoja);
+    if (op.fila > tabla.filaFin) throw new Error(`La fila ${op.fila} está fuera de la tabla de "${hoja}" (termina en ${tabla.filaFin}).`);
+    direccion = `${letraColumna(tabla.colInicio)}${op.fila}:${letraColumna(tabla.colInicio + tabla.ancho - 1)}${op.fila}`;
+  }
   await graph(`${rangoUrl(libro, hoja, direccion)}/delete`, { method: "POST", body: { shift: "Up" } });
   await bd(`cola_excel?id=eq.${op.id}`, { method: "PATCH", body: { estado: "hecho", procesado: ahora, error: null } });
   return { escritas: 1, conflictos: 0 };
@@ -2467,6 +2475,35 @@ async function agregarFila(c: any) {
     if (iDias !== -1) valores[iDias] = formulaDiasEnPiezas(iFecha);
   }
   const [fila] = await guardar(hoja, { nuevas: [{ valores, formatos }] });
+  return { ok: true, hoja, fila };
+}
+
+// Fila entera borrada a mano en Equipos. Se guarda en filas_borradas
+// (motivo "MANUAL" + quién) y las filas de abajo suben una, en la base y
+// en el Excel (rpc borrar_fila, supabase/borrar_filas.sql).
+async function borrarFila(c: any, correo: string) {
+  const hoja = String(c.hoja || "");
+  const fila = Number(c.fila);
+  const imeiOriginal = String(c.imeiOriginal ?? "").replace(/\D/g, "");
+  if (!HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
+  if (!Number.isInteger(fila) || fila < 2) throw new Error("Fila inválida.");
+  const { tabla } = HOJAS_BD[hoja];
+  const actual = (await bd(`${tabla}?hoja=eq.${enc(hoja)}&fila=eq.${fila}&select=imei,celdas`))?.[0];
+  if (!actual) throw new Error(`La fila ${fila} ya no existe. Presiona Actualizar y vuelve a intentar.`);
+  // ¿Sigue siendo el mismo equipo? (por si cambió desde que se cargó la tabla)
+  const iImei = indiceEnCabecera(await cabeceraBD(hoja), "IMEI");
+  if (iImei !== -1) {
+    const imeiBD = digitos(actual.celdas?.[(await cabeceraBD(hoja))[iImei]] ?? null);
+    if (imeiBD !== imeiOriginal) {
+      throw new Error(`La fila ${fila} ya no es ese equipo (tiene IMEI "${imeiBD || "vacío"}"). Presiona Actualizar y vuelve a intentar.`);
+    }
+  }
+  const borrada = await bd("rpc/borrar_fila", {
+    method: "POST",
+    body: { p_tabla: tabla, p_hoja: hoja, p_fila: fila, p_imei: actual.imei ?? null, p_motivo: `MANUAL (${correo})` },
+  });
+  if (!borrada) throw new Error(`La fila ${fila} cambió mientras tanto. Presiona Actualizar y vuelve a intentar.`);
+  await hayCambios([hoja]);
   return { ok: true, hoja, fila };
 }
 

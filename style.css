@@ -3411,6 +3411,43 @@ main {
   outline-offset: -2px;
 }
 
+#eq-tabla .eq-th-borrar,
+#eq-tabla td.eq-td-borrar {
+  width: 1%;
+  padding-left: 6px;
+  padding-right: 6px;
+  text-align: center;
+}
+
+.eq-borrar-fila {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.eq-borrar-fila:hover,
+.eq-borrar-fila:focus-visible {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+}
+
+.eq-borrar-fila:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#eq-tabla tr.is-borrando td {
+  opacity: 0.4;
+}
+
 #eq-tabla td.is-guardando {
   opacity: 0.5;
 }

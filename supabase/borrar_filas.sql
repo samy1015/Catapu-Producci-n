@@ -1,14 +1,16 @@
 -- ============================================================
--- Borrar filas (PIEZA y REPARACION): cuando un equipo sale a ENCAJE
+-- Borrar filas
 -- ------------------------------------------------------------
--- Un equipo que estaba en PIEZA o REPARACION y se cierra con destino
--- ENCAJE ya no está ahí: su fila se borra. Como la tabla usa la fila del
+-- 1) Un equipo que estaba en PIEZA o REPARACION y se cierra con destino
+--    ENCAJE o MUERTOS ya no está ahí: su fila se borra.
+-- 2) En Equipos, modo edición: "Eliminar fila" (cualquier hoja). Como la tabla usa la fila del
 -- Excel como llave, las filas de abajo suben una (igual que en el Excel
 -- al borrar). La fila borrada se guarda en filas_borradas (para la
 -- tarjeta del IMEI) y el borrado queda en cola_excel (borrar = true)
 -- para hacerlo también en el Excel, en orden.
 --
--- Correr una vez en SQL Editor (después de bd_primero.sql).
+-- Correr en SQL Editor (después de bd_primero.sql). Se puede volver a
+-- correr completo sin problema (la versión nueva reemplaza a la anterior).
 -- ============================================================
 
 alter table public.cola_excel add column if not exists borrar boolean not null default false;
@@ -26,7 +28,8 @@ create index if not exists filas_borradas_imei on public.filas_borradas (imei);
 -- Solo la función (service role): sin políticas.
 alter table public.filas_borradas enable row level security;
 
--- Borra la fila p_fila de p_hoja si todavía tiene el IMEI p_imei, sube
+-- Borra la fila p_fila de p_hoja si todavía tiene el IMEI p_imei (null =
+-- fila sin IMEI), sube
 -- las de abajo y anota el borrado en cola_excel. Usa el mismo candado que
 -- insertar_filas. Devuelve false si esa fila ya no era ese equipo.
 create or replace function public.borrar_fila(p_tabla text, p_hoja text, p_fila int, p_imei text, p_motivo text)
@@ -36,11 +39,11 @@ declare
   v_imei text;
   v_celdas jsonb;
 begin
-  if p_tabla not in ('piezas', 'reparacion') then
+  if p_tabla not in ('equipos', 'entregas', 'reparados', 'devoluciones', 'muertos', 'piezas', 'reparacion') then
     raise exception 'Tabla no permitida: %', p_tabla;
   end if;
   perform pg_advisory_xact_lock(hashtext('insertar_filas/' || p_tabla || '/' || p_hoja));
-  execute format('delete from public.%I where hoja = $1 and fila = $2 and imei = $3 returning imei, celdas', p_tabla)
+  execute format('delete from public.%I where hoja = $1 and fila = $2 and imei is not distinct from $3 returning imei, celdas', p_tabla)
     into v_imei, v_celdas using p_hoja, p_fila, p_imei;
   if v_celdas is null then
     return false;

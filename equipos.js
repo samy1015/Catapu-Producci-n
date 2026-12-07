@@ -140,13 +140,15 @@
 
     const total = hayFiltros ? ` <span class="eq-de-total">de ${datos.filas.length}</span>` : "";
     ui.titulo.innerHTML = `${escaparHtml(TITULOS[hojaActiva])} <span class="panel-title-count">${filas.length}</span>${total}`;
+    // Modo edición: última columna con el botón para eliminar la fila.
+    const columnaBorrar = editable ? '<th class="eq-th-borrar" aria-label="Eliminar fila"></th>' : "";
     ui.thead.innerHTML = `<tr>${datos.columnas
       .map((c, j) => {
         const filtrada = Boolean(filtrosHoja[c]);
         const flecha = ordenHoja && ordenHoja.columna === c ? (ordenHoja.dir === "asc" ? " ↑" : " ↓") : "";
         return `<th><span class="eq-th"><span>${escaparHtml(c)}${flecha}</span><button type="button" class="eq-filtro-btn${filtrada ? " is-activo" : ""}" data-c="${j}" aria-haspopup="dialog" aria-label="Filtrar y ordenar ${escaparHtml(c)}" title="${filtrada ? "Filtro activo" : "Filtrar / ordenar"}">${filtrada ? ICONO_EMBUDO : "▾"}</button></span></th>`;
       })
-      .join("")}</tr>`;
+      .join("")}${columnaBorrar}</tr>`;
     ui.quitarFiltros.hidden = !hayFiltros && !ordenHoja;
     const busqueda = ui.buscar.value.trim();
     ui.tbody.innerHTML = filas.length
@@ -154,9 +156,9 @@
           .slice(0, MAX_FILAS)
           .map(({ fila, i }) => `<tr data-i="${i}">${datos.columnas
             .map((_, j) => `<td data-c="${j}"${puedeEditar[j] ? ' class="eq-editable"' : ""}>${escaparHtml(fila[j] ?? "")}</td>`)
-            .join("")}</tr>`)
+            .join("")}${editable ? `<td class="eq-td-borrar"><button type="button" class="eq-borrar-fila" data-i="${i}" title="Eliminar esta fila" aria-label="Eliminar esta fila">${ICONO_PAPELERA}</button></td>` : ""}</tr>`)
           .join("")
-      : `<tr><td colspan="${datos.columnas.length || 1}" class="ranking-empty">${busqueda || hayFiltros ? "Nada coincide con la búsqueda o los filtros." : "La hoja está vacía."}</td></tr>`;
+      : `<tr><td colspan="${datos.columnas.length + (editable ? 1 : 0) || 1}" class="ranking-empty">${busqueda || hayFiltros ? "Nada coincide con la búsqueda o los filtros." : "La hoja está vacía."}</td></tr>`;
     ui.mas.hidden = filas.length <= MAX_FILAS;
     ui.mas.textContent = `Se muestran las primeras ${MAX_FILAS} de ${filas.length}. Usa "Buscar" o los filtros de columna para encontrar las demás.`;
   }
@@ -173,6 +175,8 @@
   const filtrosDe = (hoja) => (filtros[hoja] ||= {});
   const VACIAS = "(Vacías)";
   const MAX_VALORES_LISTA = 1000;
+  const ICONO_PAPELERA =
+    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5"/></svg>';
   const ICONO_EMBUDO =
     '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M1.5 2h13l-5 6v5l-3 1.5V8z"/></svg>';
   ui.quitarFiltros = document.getElementById("eq-quitar-filtros");
@@ -438,10 +442,53 @@
   }
 
   ui.tbody.addEventListener("click", (evento) => {
+    const borrar = evento.target.closest(".eq-borrar-fila");
+    if (borrar) {
+      if (edicion.activa && !edicion.abierta) borrarFila(Number(borrar.dataset.i), borrar);
+      return;
+    }
     const celda = evento.target.closest("td.eq-editable");
     if (!celda || !edicion.activa || edicion.abierta) return;
     abrirCelda(celda);
   });
+
+  // ---- Eliminar fila (modo edición) ----
+  // La fila entera, en la base y en el Excel (las de abajo suben una).
+  // Se pide confirmar mostrando qué equipo es.
+  async function borrarFila(i, boton) {
+    const hoja = hojaActiva;
+    const datos = hojas[hoja];
+    if (!datos || !Array.isArray(datos.filasExcel)) return;
+    const fila = datos.filas[i];
+    const columnas = datos.columnas.map((c) => c.trim().toUpperCase());
+    const valor = (nombre) => {
+      const j = columnas.indexOf(nombre);
+      return j === -1 ? "" : String(fila[j] ?? "").trim();
+    };
+    const resumen = ["FECHA", "MODELO", "IMEI", "TECNICO", "FALLA", "OBSERVACION", "RESPONSABLE"]
+      .map((n) => (valor(n) ? `${n}: ${valor(n)}` : ""))
+      .filter(Boolean)
+      .join("\n");
+    if (!confirm(`¿Eliminar esta fila de ${TITULOS[hoja]}?\n\n${resumen || "(fila sin datos principales)"}\n\nSe borra también del Excel y no se puede deshacer desde aquí.`)) return;
+
+    const tr = boton.closest("tr");
+    boton.disabled = true;
+    tr?.classList.add("is-borrando");
+    try {
+      await llamarExcel({}, { accion: "borrarFila", hoja, fila: datos.filasExcel[i], imeiOriginal: valor("IMEI") });
+      // Se quita ya de la pantalla; la versión de la base llega con la recarga.
+      datos.filas.splice(i, 1);
+      datos.filasExcel.splice(i, 1);
+      mostrarError("");
+      renderizarTabla();
+      cargarGrupo(grupoDe(hoja), { forzar: true });
+    } catch (error) {
+      console.error(error);
+      tr?.classList.remove("is-borrando");
+      boton.disabled = false;
+      mostrarError(`No se eliminó la fila. (${error.message})`);
+    }
+  }
 
   // ---- Agregar fila (modo edición) ----
   // Un campo por columna de la hoja activa. FECHA vacía = hoy; N° y
