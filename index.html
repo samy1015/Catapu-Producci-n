@@ -339,10 +339,12 @@
         </div><!-- /prod-sub-equipos -->
 
         <div class="subpanel" id="prod-sub-pulidos" role="tabpanel" hidden>
-          <section class="panel panel-wide">
-            <h2 class="panel-title">Registrar pulidos (escaneo)</h2>
+          <section class="panel panel-wide" id="panel-pulido">
+            <h2 class="panel-title">Registrar pulidos</h2>
 
-            <div class="controls">
+            <div class="pulido-cuerpo">
+              <h3 class="escaneo-subtitulo">Asignar</h3>
+
               <label class="control">
                 <span class="control-label">Pulidor</span>
                 <select id="pulido-pulidor">
@@ -351,20 +353,23 @@
                   <option value="CHRISTIAN G.">CHRISTIAN G.</option>
                 </select>
               </label>
-            </div>
 
-            <label class="control">
-              <span class="control-label">Escanear IMEI</span>
-              <input type="text" id="pulido-imei-input" inputmode="numeric" autocomplete="off"
-                     placeholder="Escanea o escribe un IMEI y presiona Enter, o pega una lista de IMEI" />
-            </label>
+              <label class="control">
+                <span class="control-label">Escanear IMEI</span>
+                <input type="text" class="search-box" id="pulido-imei-input" inputmode="numeric" autocomplete="off"
+                       placeholder="Escanea o escribe un IMEI y presiona Enter" />
+              </label>
 
-            <div class="tk-fotos-seleccionadas" id="pulido-lista" hidden></div>
+              <div class="controls pulido-acciones">
+                <button type="button" class="btn-refresh btn-aceptar" id="pulido-btn-aceptar">Aceptar</button>
+                <button type="button" class="btn-refresh" id="pulido-btn-limpiar">Limpiar</button>
+              </div>
+              <p class="status-line" id="pulido-status" aria-live="polite"></p>
 
-            <div class="controls">
-              <button type="button" class="btn-refresh" id="pulido-btn-aceptar">Aceptar</button>
-              <button type="button" class="btn-refresh" id="pulido-btn-limpiar">Limpiar</button>
-              <span class="status-line" id="pulido-status"></span>
+              <div class="pulido-escaneados" id="pulido-escaneados" hidden>
+                <span class="control-label" id="pulido-contador">Escaneados (0)</span>
+                <div class="tk-fotos-seleccionadas" id="pulido-lista"></div>
+              </div>
             </div>
           </section>
         </div><!-- /prod-sub-pulidos -->

@@ -2392,7 +2392,8 @@ function avisoPulido(texto, esError = false) {
 }
 
 function renderizarListaPulido() {
-  pulido.lista.hidden = pulidoImeis.length === 0;
+  document.getElementById("pulido-escaneados").hidden = pulidoImeis.length === 0;
+  document.getElementById("pulido-contador").textContent = `Escaneados (${pulidoImeis.length})`;
   pulido.lista.innerHTML = pulidoImeis
     .map((imei, indice) => {
       // Modelo al lado del IMEI si ya está en lo cargado (ayuda a detectar un error de escaneo).

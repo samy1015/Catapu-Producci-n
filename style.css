@@ -127,6 +127,12 @@ h1, h2 {
   display: flex;
   flex-direction: column;
   gap: 32px;
+  /* Queda fija mientras se desliza el contenido. */
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  align-self: start;
 }
 
 /* Fijo al viewport (no al final del flujo de .sidebar): si el
@@ -142,6 +148,7 @@ h1, h2 {
   box-sizing: border-box;
   display: flex;
   justify-content: flex-end;
+  gap: 10px;
   z-index: 10;
 }
 
@@ -1001,6 +1008,9 @@ main {
     border-right: none;
     border-bottom: 1px solid var(--line);
     padding: 14px 18px;
+    position: static;
+    height: auto;
+    overflow-y: visible;
   }
   .sidebar-brand {
     flex-direction: row;
@@ -3965,4 +3975,73 @@ main {
   background: var(--bateria-alta-bg);
   color: var(--bateria-alta-text);
   font-weight: 600;
+}
+
+/* ============================================
+   REGISTRAR PULIDOS
+   ============================================ */
+#panel-pulido {
+  padding-bottom: 0;
+}
+
+#panel-pulido .panel-title {
+  margin: 0 -20px;
+  padding: 0 20px 14px;
+}
+
+.pulido-cuerpo {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 0 24px;
+  max-width: 560px;
+}
+
+.pulido-cuerpo select {
+  width: 100%;
+  max-width: 240px;
+  font-family: var(--font-display);
+}
+
+.pulido-cuerpo .search-box {
+  width: 100%;
+  max-width: none;
+}
+
+.pulido-acciones {
+  gap: 10px;
+}
+
+.pulido-cuerpo .status-line:empty {
+  display: none;
+}
+
+.pulido-escaneados {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pulido-escaneados[hidden] {
+  display: none;
+}
+
+.pulido-escaneados .tk-foto-seleccionada {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+/* Botón principal relleno con el color de acento. */
+.btn-refresh.btn-aceptar {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--boton-texto);
+  font-weight: 600;
+}
+
+.btn-refresh.btn-aceptar:hover {
+  border-color: var(--accent);
+  color: var(--boton-texto);
+  filter: brightness(1.06);
 }
