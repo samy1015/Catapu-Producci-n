@@ -115,6 +115,17 @@
   // ----------------------------------------------------------
   // Tabla
   // ----------------------------------------------------------
+  const HOJAS_BATERIA = ["2025", "2026"];
+
+  // "92%", "92" o 0.92 -> true si está entre 90 y 100.
+  function bateriaAlta(valor) {
+    const texto = String(valor ?? "").trim();
+    let n = parseFloat(texto.replace(",", "."));
+    if (!Number.isFinite(n)) return false;
+    if (!texto.includes("%") && n > 0 && n <= 1) n *= 100;
+    return n >= 90 && n <= 100;
+  }
+
   function renderizarTabla() {
     // Con una celda abierta para editar no se redibuja (se perdería lo escrito).
     if (edicion.abierta) {
@@ -151,11 +162,18 @@
       .join("")}${columnaBorrar}</tr>`;
     ui.quitarFiltros.hidden = !hayFiltros && !ordenHoja;
     const busqueda = ui.buscar.value.trim();
+    // En 2025 y 2026, "% BATERIA" de 90 a 100 se resalta en verde.
+    const iBateria = HOJAS_BATERIA.includes(String(hojaActiva))
+      ? datos.columnas.findIndex((c) => c.trim().toUpperCase() === "% BATERIA")
+      : -1;
     ui.tbody.innerHTML = filas.length
       ? filas
           .slice(0, MAX_FILAS)
           .map(({ fila, i }) => `<tr data-i="${i}">${datos.columnas
-            .map((_, j) => `<td data-c="${j}"${puedeEditar[j] ? ' class="eq-editable"' : ""}>${escaparHtml(fila[j] ?? "")}</td>`)
+            .map((_, j) => {
+              const clases = [puedeEditar[j] && "eq-editable", j === iBateria && bateriaAlta(fila[j]) && "eq-bateria-alta"].filter(Boolean);
+              return `<td data-c="${j}"${clases.length ? ` class="${clases.join(" ")}"` : ""}>${escaparHtml(fila[j] ?? "")}</td>`;
+            })
             .join("")}${editable ? `<td class="eq-td-borrar"><button type="button" class="eq-borrar-fila" data-i="${i}" title="Eliminar esta fila" aria-label="Eliminar esta fila">${ICONO_PAPELERA}</button></td>` : ""}</tr>`)
           .join("")
       : `<tr><td colspan="${datos.columnas.length + (editable ? 1 : 0) || 1}" class="ranking-empty">${busqueda || hayFiltros ? "Nada coincide con la búsqueda o los filtros." : "La hoja está vacía."}</td></tr>`;

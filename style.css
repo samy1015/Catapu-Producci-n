@@ -27,6 +27,8 @@
   --sidebar-text: #a9c4b8;
   --sidebar-active-bg: rgba(242, 180, 80, 0.14);
   --fila-hover: rgba(255, 255, 255, 0.025); /* fila bajo el puntero */
+  --bateria-alta-bg: rgba(150, 196, 90, 0.22); /* % batería 90-100 */
+  --bateria-alta-text: #cfe8a9;
   --hero-bg: #1d4a40;          /* tarjeta "Equipos encajados" */
   --hero-text: #ffffff;
   --hero-dim: #b9d0c6;
@@ -59,6 +61,8 @@
   --sidebar-text: #c9dbd3;
   --sidebar-active-bg: #3e5a43;
   --fila-hover: #f9fbf8;
+  --bateria-alta-bg: #dcefc4;
+  --bateria-alta-text: #2f5a1c;
   --hero-bg: #174a40;
   --hero-text: #ffffff;
   --hero-dim: #c9dbd3;
@@ -3953,5 +3957,12 @@ main {
 /* Pestaña activa: texto oscuro con la línea ámbar debajo. */
 .subpestana.is-activa {
   color: var(--heading);
+  font-weight: 600;
+}
+
+/* Equipos 2025/2026: "% BATERIA" de 90 a 100 en verde cálido. */
+#eq-tabla td.eq-bateria-alta {
+  background: var(--bateria-alta-bg);
+  color: var(--bateria-alta-text);
   font-weight: 600;
 }
