@@ -1210,6 +1210,7 @@ async function retirarDeEspera(items: ItemCierre[]) {
       }
     }
   }
+  for (const hoja of cambiadas) await renumerar(hoja);
   if (cambiadas.length) await hayCambios(cambiadas);
   return total;
 }
@@ -1748,6 +1749,25 @@ function columnaDe(cabecera: string[], hoja: string) {
   };
 }
 
+// Hojas con N° correlativo (PIEZA, REPARACION): después de borrar una
+// fila, el N° vuelve a ser 1, 2, 3… en el orden de las filas. Solo se
+// tocan las filas cuyo N° cambia (en la tabla y, por la cola, en el Excel,
+// después del borrado). Devuelve cuántas cambiaron.
+async function renumerar(hoja: string) {
+  const config = HOJAS_BD[hoja];
+  if (!Object.values(config.campos).some(([c]) => c === "numero")) return 0;
+  const iNumero = indiceEnCabecera(await cabeceraBD(hoja), "N°", "Nº");
+  if (iNumero === -1) return 0;
+  const filas: { fila: number; numero: string | null }[] =
+    (await bd(`${config.tabla}?hoja=eq.${enc(hoja)}&select=fila,numero&order=fila`)) || [];
+  const cambios: Cambio[] = [];
+  filas.forEach((f, k) => {
+    if (Number(f.numero) !== k + 1) cambios.push({ fila: f.fila, valores: { [iNumero]: k + 1 }, formatos: {} });
+  });
+  if (cambios.length) await guardar(hoja, { actualizar: cambios });
+  return cambios.length;
+}
+
 // N° más alto que ya tiene la hoja (0 si no lleva N°).
 async function ultimoNumero(hoja: string) {
   const config = HOJAS_BD[hoja];
@@ -2181,7 +2201,7 @@ async function recargarDesdeExcel(hoja: string) {
   hoja = hoja.trim().toUpperCase();
   if (!HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
   const inicio = Date.now();
-  const pendientes = (await bd(`cola_excel?hoja=eq.${enc(hoja)}&estado=in.(pendiente,error)&select=id`)) || [];
+  const pendientes = (await bd(`cola_excel?hoja=eq.${enc(hoja)}&estado=eq.pendiente&select=id`)) || [];
   if (pendientes.length) {
     throw new Error(`"${hoja}" tiene ${pendientes.length} cambio(s) del dashboard que aún no llegan al Excel. Presiona "Enviar pendientes al Excel" y vuelve a intentar.`);
   }
@@ -2216,7 +2236,8 @@ async function recargarDesdeExcel(hoja: string) {
     await bd("sync_estado?clave=eq.anuales", {
       method: "PATCH", body: { columnas: { ...(estado?.columnas || {}), [hoja]: cabecera }, version },
     });
-    await bd(`cola_excel?hoja=eq.${enc(hoja)}&estado=eq.conflicto`, { method: "PATCH", body: { estado: "descartado" } });
+    // Lo que no se pudo copiar (conflictos y errores) queda descartado: ganó el Excel.
+    await bd(`cola_excel?hoja=eq.${enc(hoja)}&estado=in.(conflicto,error)`, { method: "PATCH", body: { estado: "descartado" } });
     await avisarCambio([hoja], version);
     return { ok: true, hoja, filas: registros.length, borradas: sobran.length, ms: Date.now() - inicio, ...(await estadoCola()) };
   } finally {
@@ -2503,6 +2524,7 @@ async function borrarFila(c: any, correo: string) {
     body: { p_tabla: tabla, p_hoja: hoja, p_fila: fila, p_imei: actual.imei ?? null, p_motivo: `MANUAL (${correo})` },
   });
   if (!borrada) throw new Error(`La fila ${fila} cambió mientras tanto. Presiona Actualizar y vuelve a intentar.`);
+  await renumerar(hoja);
   await hayCambios([hoja]);
   return { ok: true, hoja, fila };
 }

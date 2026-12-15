@@ -159,8 +159,17 @@
             .join("")}${editable ? `<td class="eq-td-borrar"><button type="button" class="eq-borrar-fila" data-i="${i}" title="Eliminar esta fila" aria-label="Eliminar esta fila">${ICONO_PAPELERA}</button></td>` : ""}</tr>`)
           .join("")
       : `<tr><td colspan="${datos.columnas.length + (editable ? 1 : 0) || 1}" class="ranking-empty">${busqueda || hayFiltros ? "Nada coincide con la búsqueda o los filtros." : "La hoja está vacía."}</td></tr>`;
-    ui.mas.hidden = filas.length <= MAX_FILAS;
-    ui.mas.textContent = `Se muestran las primeras ${MAX_FILAS} de ${filas.length}. Usa "Buscar" o los filtros de columna para encontrar las demás.`;
+    // Varios IMEI pegados: avisa cuáles no aparecen en esta hoja.
+    const lista = imeisBuscados();
+    const avisos = [];
+    if (lista) {
+      const vistos = new Set(filas.flatMap(({ fila }) => fila.map(digitos)));
+      const faltan = [...lista].filter((imei) => !vistos.has(imei));
+      avisos.push(`${lista.size - faltan.length} de ${lista.size} IMEI encontrados.` + (faltan.length ? ` No están en esta hoja: ${faltan.join(", ")}.` : ""));
+    }
+    if (filas.length > MAX_FILAS) avisos.push(`Se muestran las primeras ${MAX_FILAS} de ${filas.length}. Usa "Buscar" o los filtros de columna para encontrar las demás.`);
+    ui.mas.hidden = avisos.length === 0;
+    ui.mas.textContent = avisos.join(" ");
   }
 
   // ----------------------------------------------------------
@@ -185,15 +194,26 @@
 
   // Filas visibles: "Buscar" + filtros de columna, menos la columna `excepto`
   // (para listar sus valores como hace Excel). Lo más reciente primero.
+  // Varios IMEI pegados en "Buscar" (separados por espacios, comas o
+  // saltos de línea): Set con sus dígitos; si no, null (búsqueda normal).
+  function imeisBuscados() {
+    const partes = ui.buscar.value.trim().split(/[\s,;]+/).filter(Boolean);
+    return partes.length >= 2 && partes.every((p) => /^\d{6,}$/.test(p)) ? new Set(partes) : null;
+  }
+  const digitos = (v) => String(v ?? "").replace(/\D/g, "");
+
   function filasFiltradas(datos, excepto = -1) {
     const busqueda = ui.buscar.value.trim().toLowerCase();
+    const lista = imeisBuscados();
     const activos = Object.entries(filtrosDe(hojaActiva))
       .map(([columna, permitidos]) => [datos.columnas.indexOf(columna), permitidos])
       .filter(([j]) => j !== -1 && j !== excepto);
     const filas = [];
     for (let i = datos.filas.length - 1; i >= 0; i--) {
       const fila = datos.filas[i];
-      if (busqueda && !fila.some((c) => String(c ?? "").toLowerCase().includes(busqueda))) continue;
+      if (lista) {
+        if (!fila.some((c) => lista.has(digitos(c)))) continue;
+      } else if (busqueda && !fila.some((c) => String(c ?? "").toLowerCase().includes(busqueda))) continue;
       if (!activos.every(([j, permitidos]) => permitidos.has(valorCelda(fila[j])))) continue;
       filas.push({ fila, i });
     }
@@ -685,6 +705,16 @@
     clearTimeout(temporizadorBusqueda);
     temporizadorBusqueda = setTimeout(renderizarTabla, 150);
   });
+  // Pegar una lista de IMEI (una por línea, de Excel o WhatsApp): el campo
+  // es de una sola línea y el navegador pegaría todo junto, así que los
+  // saltos de línea se cambian por espacios.
+  ui.buscar.addEventListener("paste", (evento) => {
+    const texto = (evento.clipboardData || window.clipboardData).getData("text");
+    if (!/[\r\n\t]/.test(texto.trim())) return;
+    evento.preventDefault();
+    ui.buscar.setRangeText(texto.trim().split(/\s+/).join(" "), ui.buscar.selectionStart, ui.buscar.selectionEnd, "end");
+    ui.buscar.dispatchEvent(new Event("input"));
+  });
   ui.refrescar.addEventListener("click", () => cargarGrupo(grupoDe(hojaActiva), { forzar: true }));
 
   // En vivo (ver alCambiarBD en script.js): se recarga el grupo de la hoja
@@ -931,7 +961,7 @@
       const hoja = hojaActiva;
       const aviso =
         `¿Recargar "${TITULOS[hoja]}" desde el Excel?\n\n` +
-        `Lo que hoy tiene el Excel en esa hoja reemplaza a lo de la base de datos, y sus conflictos se descartan. ` +
+        `Lo que hoy tiene el Excel en esa hoja reemplaza a lo de la base de datos, y sus conflictos y errores se descartan. ` +
         `Pide que nadie escanee ni edite esa hoja mientras tanto (puede tardar hasta un minuto).`;
       if (!confirm(aviso)) return;
       cola.recargar.disabled = true;
