@@ -8,38 +8,61 @@
    <html> cuando corresponde. El botón de la barra lateral alterna ese
    atributo — ver aplicarTema() en script.js. */
 :root {
-  --bg: #12181b;
-  --panel: #1b2327;
-  --panel-alt: #212b30;
-  --line: #2a363b;
-  --text: #e7edee;
-  --text-dim: #8fa1a6;
+  --bg: #121a17;
+  --panel: #1a2420;
+  --panel-alt: #212d28;
+  --line: #2b3a34;
+  --text: #e8efeb;
+  --text-dim: #93a69d;
 
-  --accent: #ff8a3d;
+  --accent: #f2b450;
   --good: #3ddc84;
   --warn: #ffc24b;
   --bad: #ff5d5d;
+
+  /* Paleta Catapu (verde bosque + ámbar). */
+  --brand: #7fb37a;            /* totales y barras de los rankings */
+  --heading: var(--text);      /* títulos */
+  --sidebar-bg: #0f2e28;
+  --sidebar-text: #a9c4b8;
+  --sidebar-active-bg: rgba(242, 180, 80, 0.14);
+  --fila-hover: rgba(255, 255, 255, 0.025); /* fila bajo el puntero */
+  --hero-bg: #1d4a40;          /* tarjeta "Equipos encajados" */
+  --hero-text: #ffffff;
+  --hero-dim: #b9d0c6;
+  --boton-texto: #1b2a25;      /* texto sobre el botón ámbar */
 
   --font-display: 'Space Grotesk', sans-serif;
   --font-mono: 'IBM Plex Mono', monospace;
 }
 
 :root[data-theme="light"] {
-  --bg: #f4f6f7;
+  --bg: #f3f6f1;
   --panel: #ffffff;
-  --panel-alt: #eef1f2;
-  --line: #dbe1e3;
-  --text: #1b2327;
-  --text-dim: #5c6b70;
+  --panel-alt: #e6eee3;
+  --line: #dfe8dc;
+  --text: #1c3a33;
+  --text-dim: #5f7670;
 
   /* Versiones un poco más oscuras que las del modo oscuro: los mismos
      tonos vivos de --good/--warn/--bad/--accent, usados como color de
      texto (rankings, badges de estado), no tienen suficiente contraste
      sobre un fondo blanco. */
-  --accent: #d9660f;
+  --accent: #e6a23c;
   --good: #1f9d5c;
   --warn: #a9720a;
   --bad: #d1373a;
+
+  --brand: #4f7a52;
+  --heading: #1b4a3f;
+  --sidebar-bg: #174a40;
+  --sidebar-text: #c9dbd3;
+  --sidebar-active-bg: #3e5a43;
+  --fila-hover: #f9fbf8;
+  --hero-bg: #174a40;
+  --hero-text: #ffffff;
+  --hero-dim: #c9dbd3;
+  --boton-texto: #1b3a33;
 }
 
 * {
@@ -941,7 +964,7 @@ main {
 }
 
 .data-table tbody tr:hover {
-  background: var(--panel-alt);
+  background: var(--fila-hover);
 }
 
 .search-box {
@@ -3820,4 +3843,115 @@ main {
   .eq-switch-pista::after {
     transition: none;
   }
+}
+
+/* ============================================
+   PALETA CATAPU (verde bosque + ámbar)
+   ============================================ */
+/* Barra lateral oscura en los dos temas. */
+.sidebar {
+  background: var(--sidebar-bg);
+  border-right-color: transparent;
+}
+
+.nav-link {
+  color: var(--sidebar-text);
+  border-radius: 8px;
+}
+
+.nav-link:hover {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.nav-link--active,
+.nav-link--active:hover {
+  background: var(--sidebar-active-bg);
+  color: var(--accent);
+  border-color: transparent;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.sidebar .theme-toggle {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.sidebar .theme-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Encabezado y pestañas sobre fondo de panel. */
+.topbar,
+.subpestanas {
+  background: var(--panel);
+}
+
+.page-title,
+.panel-title {
+  color: var(--heading);
+}
+
+/* "Equipos encajados": tarjeta verde oscuro con la cifra en ámbar. */
+.resumen-encajados {
+  background: var(--hero-bg);
+  border-radius: 16px;
+  padding: 32px 24px;
+}
+
+.resumen-encajados-titulo {
+  color: var(--hero-text);
+}
+
+.resumen-encajados-numero {
+  color: var(--accent);
+}
+
+.resumen-encajados-detalle {
+  color: var(--hero-dim);
+}
+
+.resumen-encajados.is-filtrando:hover {
+  background: var(--hero-bg);
+  filter: brightness(1.12);
+}
+
+/* Barras de los rankings del Resumen en verde. */
+.resumen-grid .ranking-fill {
+  background: var(--brand);
+}
+
+.resumen-panel-total {
+  color: var(--brand);
+}
+
+/* Botón "Actualizar" (el que lleva el ícono ↻): relleno ámbar. */
+.btn-refresh:has(.refresh-icon) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--boton-texto);
+  font-weight: 600;
+}
+
+.btn-refresh:has(.refresh-icon):hover {
+  border-color: var(--accent);
+  color: var(--boton-texto);
+  filter: brightness(1.06);
+}
+
+.panel {
+  border-radius: 16px;
+}
+
+:root[data-theme="light"] .panel {
+  box-shadow: 0 1px 2px rgba(23, 74, 64, 0.05);
+}
+
+
+/* Pestaña activa: texto oscuro con la línea ámbar debajo. */
+.subpestana.is-activa {
+  color: var(--heading);
+  font-weight: 600;
 }

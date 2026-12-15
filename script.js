@@ -962,7 +962,18 @@ function mostrarUltimaFechaEntregas(registros) {
 // Barras verticales (una por técnico), con cantidad y % sobre cada una.
 // Cada barra tiene su color; el nombre va debajo, así que el color nunca
 // es lo único que la identifica.
-const COLORES_BARRAS = ["#f58b47", "#4fce7f", "#f8c05a", "#5ec2f1", "#b18cf0", "#ef6491", "#8fa1a6"];
+// Los 7 primeros son los originales; los demás evitan que se repita un
+// color cuando hay más técnicos. Si aun así no alcanzan, se genera uno.
+const COLORES_BARRAS = [
+  "#f58b47", "#4fce7f", "#f8c05a", "#5ec2f1", "#b18cf0", "#ef6491", "#8fa1a6",
+  "#2fb8a6", "#6f8cf5", "#a3d65c", "#d97ad9", "#ff7a6b", "#c49a6c", "#7a6ff0",
+  "#8ed1c6", "#e3d34a", "#f2a0c4", "#4a90a4", "#b5c94b", "#9c6b8f",
+];
+
+function colorBarra(i) {
+  if (i < COLORES_BARRAS.length) return COLORES_BARRAS[i];
+  return `hsl(${Math.round((i * 137.5) % 360)}, 60%, 60%)`;
+}
 
 function renderizarBarrasVerticales(contenedor, entradas, total) {
   if (entradas.length === 0) {
@@ -974,7 +985,7 @@ function renderizarBarrasVerticales(contenedor, entradas, total) {
     .map(([nombre, cantidad], i) => {
       const alto = Math.max(2, Math.round((cantidad / maximo) * 85)); // 85%: deja lugar para el dato de arriba
       const porcentaje = total ? ((cantidad / total) * 100).toFixed(1) : "0";
-      const color = COLORES_BARRAS[i % COLORES_BARRAS.length];
+      const color = colorBarra(i);
       return `
         <div class="barra-vertical" role="listitem" title="${escaparHtml(nombre)}: ${cantidad} (${porcentaje}%)">
           <div class="barra-vertical-zona">
@@ -1050,8 +1061,15 @@ function renderizarTablaModelos(filas) {
     .join("");
 }
 
-function alternarColores(filaModelo) {
+// `soloUna`: al abrir una fila, cierra las otras que estén abiertas.
+function alternarColores(filaModelo, soloUna = false) {
   const abierta = filaModelo.getAttribute("aria-expanded") === "true";
+  if (!abierta && soloUna) {
+    for (const otra of filaModelo.parentElement.querySelectorAll('.fila-modelo[aria-expanded="true"]')) {
+      otra.setAttribute("aria-expanded", "false");
+      otra.nextElementSibling.hidden = true;
+    }
+  }
   filaModelo.setAttribute("aria-expanded", String(!abierta));
   filaModelo.nextElementSibling.hidden = abierta;
 }
@@ -2301,13 +2319,13 @@ el.tablaModelos.addEventListener("keydown", (evento) => {
 });
 el.tablaEntregas.addEventListener("click", (evento) => {
   const fila = evento.target.closest(".fila-modelo");
-  if (fila) alternarColores(fila);
+  if (fila) alternarColores(fila, true);
 });
 el.tablaEntregas.addEventListener("keydown", (evento) => {
   const fila = evento.target.closest(".fila-modelo");
   if (fila && (evento.key === "Enter" || evento.key === " ")) {
     evento.preventDefault();
-    alternarColores(fila);
+    alternarColores(fila, true);
   }
 });
 
