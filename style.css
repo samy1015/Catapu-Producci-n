@@ -4031,17 +4031,3 @@ main {
   border-radius: 8px;
   font-size: 13px;
 }
-
-/* Botón principal relleno con el color de acento. */
-.btn-refresh.btn-aceptar {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--boton-texto);
-  font-weight: 600;
-}
-
-.btn-refresh.btn-aceptar:hover {
-  border-color: var(--accent);
-  color: var(--boton-texto);
-  filter: brightness(1.06);
-}
