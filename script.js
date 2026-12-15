@@ -15,12 +15,11 @@ let mapaImeiTaller = new Map(); // IMEI -> {modelo, capacidad, color, grado, lot
 // "abierto" (por defecto, al entrar): solo ABIERTO, ignorando el rango
 // de fechas. "mostrar": todo (abierto + cerrado), respetando el rango.
 let modoEntregas = "abierto";
-// Escaneo de IMEI ("Registrar equipos"): se acumulan acá hasta que se
-// confirma con "Aceptar" (ver aceptarEscaneo). Cada ítem es
-// { imei, mensaje, destino, reparacion, categoria } — todo menos "imei"
-// solo se usa en modo "cerrar", con valores propios por cada IMEI.
-let escaneoImeis = [];
-let escaneoModo = "abrir";
+// Escaneo de IMEI ("Registrar equipos"): dos columnas independientes,
+// Asignar ("abrir") y Cerrar ("cerrar"), cada una con su lista (ver
+// `escaneos`, más abajo), que se confirma con su "Aceptar" (aceptarEscaneo).
+// Cada ítem es { imei, mensaje, destino, reparacion, categoria, … }; todo
+// menos "imei" solo se usa al cerrar, con valores propios por cada IMEI.
 const MIN_DIGITOS_IMEI_ESCANEO = 6;
 let cargando = false;
 let esPrimeraCarga = true; // solo queremos fijar "último día" al abrir la página, no cada Actualizar
@@ -79,21 +78,21 @@ const el = {
   filtroModeloTodos: document.getElementById("filtro-modelo-todos"),
   filtroModeloLista: document.getElementById("filtro-modelo-lista"),
 
-  escaneoModoAbrir: document.getElementById("escaneo-modo-abrir"),
-  escaneoModoCerrar: document.getElementById("escaneo-modo-cerrar"),
-  escaneoCamposAbrir: document.getElementById("escaneo-campos-abrir"),
   escaneoTecnico: document.getElementById("escaneo-tecnico"),
   escaneoCategoria: document.getElementById("escaneo-categoria"),
-  escaneoImeiInput: document.getElementById("escaneo-imei-input"),
-  escaneoLista: document.getElementById("escaneo-lista"),
-  escaneoBtnAceptar: document.getElementById("escaneo-btn-aceptar"),
-  escaneoBtnLimpiar: document.getElementById("escaneo-btn-limpiar"),
-  escaneoStatus: document.getElementById("escaneo-status"),
 
   ultimaActualizacion: document.getElementById("ultima-actualizacion"),
 
   btnTema: document.getElementById("btn-tema"),
 };
+
+// Las dos columnas de "Registrar equipos": Asignar (abrir) y Cerrar.
+// Cada una con su lista de IMEI escaneados y sus propios botones.
+function columnaEscaneo(modo) {
+  const id = (sufijo) => document.getElementById(`escaneo-${modo}-${sufijo}`);
+  return { imeis: [], input: id("input"), lista: id("lista"), aceptar: id("aceptar"), limpiar: id("limpiar"), status: id("status") };
+}
+const escaneos = { abrir: columnaEscaneo("abrir"), cerrar: columnaEscaneo("cerrar") };
 
 // ============================================================
 // 2b. TEMA (claro / oscuro)
@@ -1164,13 +1163,14 @@ function opcionesSelect(placeholder, valores, elegido) {
   );
 }
 
-function renderizarListaEscaneo() {
-  el.escaneoLista.hidden = escaneoImeis.length === 0;
-  el.escaneoLista.innerHTML = escaneoImeis
+function renderizarListaEscaneo(modo) {
+  const e = escaneos[modo];
+  e.lista.hidden = e.imeis.length === 0;
+  e.lista.innerHTML = e.imeis
     .map(({ imei, mensaje, destino, mancha, reparacion, detalle, falla, categoria, tecnicoReparacion, extras }, indice) => {
       const conMensajeYMancha = ESCANEO_CON_MENSAJE_Y_MANCHA.includes(destino);
       const camposCierre =
-        escaneoModo === "cerrar"
+        modo === "cerrar"
           ? `
         ${conMensajeYMancha ? `<div class="tk-mensaje-dropdown">
           <button type="button" class="tk-mensaje-dropdown-boton" data-indice="${indice}"
@@ -1240,29 +1240,30 @@ function renderizarListaEscaneo() {
 // Se cierra tocando el DOM (sin re-renderizar) para no quitarle el foco
 // al campo "Reparación" si el clic que cierra el menú cae ahí.
 function cerrarMenusMensaje(excepto) {
-  el.escaneoLista.querySelectorAll(".tk-mensaje-dropdown").forEach((menu) => {
+  escaneos.cerrar.lista.querySelectorAll(".tk-mensaje-dropdown").forEach((menu) => {
     if (menu === excepto) return;
     menu.querySelector(".tk-mensaje-dropdown-panel").hidden = true;
     menu.querySelector(".tk-mensaje-dropdown-boton").setAttribute("aria-expanded", "false");
   });
 }
 
-function agregarImeiEscaneo(valorCrudo) {
+function agregarImeiEscaneo(modo, valorCrudo) {
+  const e = escaneos[modo];
   const imei = String(valorCrudo || "").replace(/\D/g, "");
   if (imei.length < MIN_DIGITOS_IMEI_ESCANEO) {
-    el.escaneoStatus.textContent = `Escribe/escanea un IMEI de al menos ${MIN_DIGITOS_IMEI_ESCANEO} dígitos.`;
-    el.escaneoStatus.classList.add("is-error");
+    e.status.textContent = `Escribe/escanea un IMEI de al menos ${MIN_DIGITOS_IMEI_ESCANEO} dígitos.`;
+    e.status.classList.add("is-error");
     return;
   }
-  if (escaneoImeis.some((item) => item.imei === imei)) {
-    el.escaneoStatus.textContent = `El IMEI ${imei} ya está en la lista.`;
-    el.escaneoStatus.classList.add("is-error");
+  if (e.imeis.some((item) => item.imei === imei)) {
+    e.status.textContent = `El IMEI ${imei} ya está en la lista.`;
+    e.status.classList.add("is-error");
     return;
   }
-  escaneoImeis.push(nuevoItemEscaneo(imei));
-  el.escaneoStatus.textContent = "";
-  el.escaneoStatus.classList.remove("is-error");
-  renderizarListaEscaneo();
+  e.imeis.push(nuevoItemEscaneo(imei));
+  e.status.textContent = "";
+  e.status.classList.remove("is-error");
+  renderizarListaEscaneo(modo);
 }
 
 function nuevoItemEscaneo(imei) {
@@ -1273,7 +1274,8 @@ function nuevoItemEscaneo(imei) {
 }
 
 // Lista pegada (una por línea, o separada por espacios/comas/punto y coma).
-function agregarListaImeiEscaneo(texto) {
+function agregarListaImeiEscaneo(modo, texto) {
+  const e = escaneos[modo];
   const candidatos = String(texto || "")
     .split(/[\s,;]+/)
     .map((s) => s.replace(/\D/g, ""))
@@ -1285,32 +1287,26 @@ function agregarListaImeiEscaneo(texto) {
   candidatos.forEach((imei) => {
     if (imei.length < MIN_DIGITOS_IMEI_ESCANEO) {
       invalidos.push(imei);
-    } else if (escaneoImeis.some((item) => item.imei === imei)) {
+    } else if (e.imeis.some((item) => item.imei === imei)) {
       repetidos.push(imei);
     } else {
-      escaneoImeis.push(nuevoItemEscaneo(imei));
+      e.imeis.push(nuevoItemEscaneo(imei));
       agregados++;
     }
   });
-  renderizarListaEscaneo();
+  renderizarListaEscaneo(modo);
 
   const avisos = [];
   if (repetidos.length) avisos.push(`ya estaban en la lista: ${repetidos.join(", ")}`);
   if (invalidos.length) avisos.push(`muy cortos (ignorados): ${invalidos.join(", ")}`);
-  el.escaneoStatus.textContent =
+  e.status.textContent =
     `${agregados} IMEI agregado(s).` + (avisos.length ? ` Ojo, ${avisos.join("; ")}.` : "");
-  el.escaneoStatus.classList.toggle("is-error", avisos.length > 0);
+  e.status.classList.toggle("is-error", avisos.length > 0);
 }
 
-function quitarImeiEscaneo(indice) {
-  escaneoImeis.splice(indice, 1);
-  renderizarListaEscaneo();
-}
-
-function actualizarModoEscaneo() {
-  escaneoModo = el.escaneoModoCerrar.checked ? "cerrar" : "abrir";
-  el.escaneoCamposAbrir.hidden = escaneoModo === "cerrar";
-  renderizarListaEscaneo(); // muestra/oculta los campos de cierre por IMEI
+function quitarImeiEscaneo(modo, indice) {
+  escaneos[modo].imeis.splice(indice, 1);
+  renderizarListaEscaneo(modo);
 }
 
 // Refleja en registrosEntregas lo que el servidor acaba de escribir
@@ -1349,39 +1345,40 @@ function aplicarEscaneoLocal(cuerpo, datos) {
   if (registrosOriginales.length) aplicarFiltrosYRenderizar();
 }
 
-async function aceptarEscaneo() {
-  if (escaneoImeis.length === 0) {
-    el.escaneoStatus.textContent = "Escanea al menos un IMEI antes de aceptar.";
-    el.escaneoStatus.classList.add("is-error");
+async function aceptarEscaneo(modo) {
+  const e = escaneos[modo];
+  if (e.imeis.length === 0) {
+    e.status.textContent = "Escanea al menos un IMEI antes de aceptar.";
+    e.status.classList.add("is-error");
     return;
   }
 
-  const cuerpo = { accion: "registrarEntregas", modo: escaneoModo };
+  const cuerpo = { accion: "registrarEntregas", modo: modo };
 
-  if (escaneoModo === "abrir") {
+  if (modo === "abrir") {
     const tecnico = el.escaneoTecnico.value;
     const categoria = el.escaneoCategoria.value;
     if (!tecnico || !categoria) {
-      el.escaneoStatus.textContent = "Elige técnico y origen antes de aceptar.";
-      el.escaneoStatus.classList.add("is-error");
+      e.status.textContent = "Elige técnico y origen antes de aceptar.";
+      e.status.classList.add("is-error");
       return;
     }
     cuerpo.tecnico = tecnico.toUpperCase();
     cuerpo.categoria = categoria;
-    cuerpo.imeis = escaneoImeis.map((item) => item.imei);
+    cuerpo.imeis = e.imeis.map((item) => item.imei);
   } else {
     const conDetalle = (item) => Boolean(ESCANEO_DETALLE_POR_DESTINO[item.destino]);
-    const sinDetalle = escaneoImeis.filter((item) => conDetalle(item) && !item.detalle.trim());
+    const sinDetalle = e.imeis.filter((item) => conDetalle(item) && !item.detalle.trim());
     if (sinDetalle.length) {
-      el.escaneoStatus.textContent =
+      e.status.textContent =
         "Falta la observación (Pieza) o el motivo (Muertos) de: " + sinDetalle.map((item) => item.imei).join(", ") + ".";
-      el.escaneoStatus.classList.add("is-error");
+      e.status.classList.add("is-error");
       return;
     }
-    const sinFalla = escaneoImeis.filter((item) => item.destino === ESCANEO_DESTINO_REPARACION && !item.falla.trim());
+    const sinFalla = e.imeis.filter((item) => item.destino === ESCANEO_DESTINO_REPARACION && !item.falla.trim());
     if (sinFalla.length) {
-      el.escaneoStatus.textContent = "Falta la falla (por qué va a reparación) de: " + sinFalla.map((item) => item.imei).join(", ") + ".";
-      el.escaneoStatus.classList.add("is-error");
+      e.status.textContent = "Falta la falla (por qué va a reparación) de: " + sinFalla.map((item) => item.imei).join(", ") + ".";
+      e.status.classList.add("is-error");
       return;
     }
     // Todas las reparaciones de cada equipo (la principal + las agregadas con "+ Reparación").
@@ -1390,15 +1387,15 @@ async function aceptarEscaneo() {
         ? []
         : [{ reparacion: item.reparacion, categoria: item.categoria, tecnico: item.tecnicoReparacion }, ...item.extras]
             .filter((r) => r.reparacion.trim());
-    const sinCategoria = escaneoImeis.filter((item) => reparacionesDe(item).some((r) => !r.categoria));
+    const sinCategoria = e.imeis.filter((item) => reparacionesDe(item).some((r) => !r.categoria));
     if (sinCategoria.length) {
-      el.escaneoStatus.textContent = `Elige la categoría de la reparación de: ${sinCategoria.map((item) => item.imei).join(", ")}.`;
-      el.escaneoStatus.classList.add("is-error");
+      e.status.textContent = `Elige la categoría de la reparación de: ${sinCategoria.map((item) => item.imei).join(", ")}.`;
+      e.status.classList.add("is-error");
       return;
     }
     // Si se marcó mensaje/mancha y después se cambió a otro destino, no se envían.
     const conMensajeYMancha = (item) => ESCANEO_CON_MENSAJE_Y_MANCHA.includes(item.destino);
-    const items = escaneoImeis.map((item) => ({
+    const items = e.imeis.map((item) => ({
       imei: item.imei,
       mensaje: conMensajeYMancha(item) ? item.mensaje.slice().sort((a, b) => a - b).join(" - ") : "",
       destino: item.destino,
@@ -1418,15 +1415,15 @@ async function aceptarEscaneo() {
     cuerpo.imeis = items;
   }
 
-  el.escaneoBtnAceptar.disabled = true;
-  el.escaneoStatus.classList.remove("is-error");
-  el.escaneoStatus.textContent = "Guardando…";
+  e.aceptar.disabled = true;
+  e.status.classList.remove("is-error");
+  e.status.textContent = "Guardando…";
 
   try {
     const datos = await llamarExcel({}, cuerpo);
 
-    if (escaneoModo === "abrir") {
-      el.escaneoStatus.textContent = `${datos.agregados} equipo(s) agregado(s).`;
+    if (modo === "abrir") {
+      e.status.textContent = `${datos.agregados} equipo(s) agregado(s).`;
     } else {
       const aviso = datos.noEncontrados.length
         ? ` No se encontró abierto: ${datos.noEncontrados.join(", ")}.`
@@ -1465,8 +1462,8 @@ async function aceptarEscaneo() {
         otras += ` No se pudo quitar de PIEZA / REPARACION (${datos.retirados.error}).`;
         problemaOtras = true;
       }
-      el.escaneoStatus.textContent = `${datos.cerrados.length} cerrado(s).${reparados}${otras}${taller}${aviso}`;
-      if (datos.noEncontrados.length || problemaTaller || problemaOtras) el.escaneoStatus.classList.add("is-error");
+      e.status.textContent = `${datos.cerrados.length} cerrado(s).${reparados}${otras}${taller}${aviso}`;
+      if (datos.noEncontrados.length || problemaTaller || problemaOtras) e.status.classList.add("is-error");
     }
 
     // La tabla se actualiza al toque con lo que se acaba de guardar, y
@@ -1475,15 +1472,15 @@ async function aceptarEscaneo() {
     avisarCambioEntregas(cuerpo, datos);
     // Si se anotaron chequeos/baterías en 2026, el Resumen también cambia.
     if (datos.taller?.anotados?.length) cargarDatos();
-    escaneoImeis = [];
-    renderizarListaEscaneo();
+    e.imeis = [];
+    renderizarListaEscaneo(modo);
     cargarEntregas();
   } catch (error) {
     console.error(error);
-    el.escaneoStatus.textContent = "No se pudo guardar. (" + error.message + ")";
-    el.escaneoStatus.classList.add("is-error");
+    e.status.textContent = "No se pudo guardar. (" + error.message + ")";
+    e.status.classList.add("is-error");
   } finally {
-    el.escaneoBtnAceptar.disabled = false;
+    e.aceptar.disabled = false;
   }
 }
 
@@ -2099,46 +2096,55 @@ el.entregasBtnAbierto.addEventListener("click", () => {
 });
 actualizarBotonesModoEntregas(); // estado visual inicial ("Abierto" activo)
 
-el.escaneoModoAbrir.addEventListener("change", actualizarModoEscaneo);
-el.escaneoModoCerrar.addEventListener("change", actualizarModoEscaneo);
-el.escaneoImeiInput.addEventListener("keydown", (evento) => {
-  if (evento.key !== "Enter") return;
-  evento.preventDefault();
-  agregarImeiEscaneo(el.escaneoImeiInput.value);
-  el.escaneoImeiInput.value = "";
-  el.escaneoImeiInput.focus(); // para seguir escaneando sin tocar el mouse
-});
-// Pegar varios IMEI de una vez: el input es de una sola línea y el
-// navegador juntaría los saltos de línea, así que se procesa el texto
-// pegado directamente.
-el.escaneoImeiInput.addEventListener("paste", (evento) => {
-  const texto = (evento.clipboardData || window.clipboardData).getData("text");
-  if (!/[\s,;]/.test(texto.trim())) return; // un solo IMEI: pegado normal, luego Enter
-  evento.preventDefault();
-  agregarListaImeiEscaneo(texto);
-  el.escaneoImeiInput.value = "";
-});
-el.escaneoLista.addEventListener("click", (evento) => {
-  const quitar = evento.target.closest(".tk-foto-quitar");
-  if (quitar) {
-    quitarImeiEscaneo(Number(quitar.dataset.indice));
-    return;
-  }
+// Asignar y Cerrar: cada columna escanea, pega, quita, limpia y acepta lo suyo.
+for (const [modo, e] of Object.entries(escaneos)) {
+  e.input.addEventListener("keydown", (evento) => {
+    if (evento.key !== "Enter") return;
+    evento.preventDefault();
+    agregarImeiEscaneo(modo, e.input.value);
+    e.input.value = "";
+    e.input.focus(); // para seguir escaneando sin tocar el mouse
+  });
+  // Pegar varios IMEI de una vez: el input es de una sola línea y el
+  // navegador juntaría los saltos de línea, así que se procesa el texto
+  // pegado directamente.
+  e.input.addEventListener("paste", (evento) => {
+    const texto = (evento.clipboardData || window.clipboardData).getData("text");
+    if (!/[\s,;]/.test(texto.trim())) return; // un solo IMEI: pegado normal, luego Enter
+    evento.preventDefault();
+    agregarListaImeiEscaneo(modo, texto);
+    e.input.value = "";
+  });
+  e.lista.addEventListener("click", (evento) => {
+    const quitar = evento.target.closest(".tk-foto-quitar");
+    if (quitar) quitarImeiEscaneo(modo, Number(quitar.dataset.indice));
+  });
+  e.limpiar.addEventListener("click", () => {
+    e.imeis = [];
+    e.status.textContent = "";
+    e.status.classList.remove("is-error");
+    renderizarListaEscaneo(modo);
+  });
+  e.aceptar.addEventListener("click", () => aceptarEscaneo(modo));
+}
+// Campos de cierre por IMEI (solo en la columna Cerrar).
+const escaneoCerrar = escaneos.cerrar;
+escaneoCerrar.lista.addEventListener("click", (evento) => {
   const mas = evento.target.closest(".tk-escaneo-mas-reparacion");
   if (mas) {
-    const item = escaneoImeis[Number(mas.dataset.indice)];
+    const item = escaneoCerrar.imeis[Number(mas.dataset.indice)];
     if (!item) return;
     item.extras.push({ reparacion: "", categoria: "", tecnico: "" });
-    renderizarListaEscaneo();
-    const campos = el.escaneoLista.querySelectorAll(`input[data-indice="${mas.dataset.indice}"][data-extra]`);
+    renderizarListaEscaneo("cerrar");
+    const campos = escaneoCerrar.lista.querySelectorAll(`input[data-indice="${mas.dataset.indice}"][data-extra]`);
     if (campos.length) campos[campos.length - 1].focus();
     return;
   }
   const quitarExtra = evento.target.closest(".tk-escaneo-quitar-extra");
   if (quitarExtra) {
-    const item = escaneoImeis[Number(quitarExtra.dataset.indice)];
+    const item = escaneoCerrar.imeis[Number(quitarExtra.dataset.indice)];
     if (item) item.extras.splice(Number(quitarExtra.dataset.extra), 1);
-    renderizarListaEscaneo();
+    renderizarListaEscaneo("cerrar");
     return;
   }
   const boton = evento.target.closest(".tk-mensaje-dropdown-boton");
@@ -2150,10 +2156,10 @@ el.escaneoLista.addEventListener("click", (evento) => {
     boton.setAttribute("aria-expanded", String(!panel.hidden));
   }
 });
-el.escaneoLista.addEventListener("change", (evento) => {
+escaneoCerrar.lista.addEventListener("change", (evento) => {
   const casilla = evento.target.closest(".tk-mensaje-dropdown-panel input[type=checkbox]");
   if (casilla) {
-    const item = escaneoImeis[Number(casilla.dataset.indice)];
+    const item = escaneoCerrar.imeis[Number(casilla.dataset.indice)];
     if (!item) return;
     const valor = Number(casilla.dataset.valor);
     if (casilla.checked) {
@@ -2167,22 +2173,22 @@ el.escaneoLista.addEventListener("change", (evento) => {
   }
   const mancha = evento.target.closest(".tk-escaneo-mancha input");
   if (mancha) {
-    const item = escaneoImeis[Number(mancha.dataset.indice)];
+    const item = escaneoCerrar.imeis[Number(mancha.dataset.indice)];
     if (item) item.mancha = mancha.checked;
     return;
   }
   const campo = evento.target.closest("select.tk-escaneo-campo");
   if (campo) {
-    const item = escaneoImeis[Number(campo.dataset.indice)];
+    const item = escaneoCerrar.imeis[Number(campo.dataset.indice)];
     if (item) destinoDelCampo(item, campo)[campo.dataset.campo] = campo.value;
     // El destino cambia qué campos se muestran (Reparación / Observación / Motivo).
-    if (campo.dataset.campo === "destino") renderizarListaEscaneo();
+    if (campo.dataset.campo === "destino") renderizarListaEscaneo("cerrar");
   }
 });
-el.escaneoLista.addEventListener("input", (evento) => {
+escaneoCerrar.lista.addEventListener("input", (evento) => {
   const campo = evento.target.closest("input.tk-escaneo-campo");
   if (!campo) return;
-  const item = escaneoImeis[Number(campo.dataset.indice)];
+  const item = escaneoCerrar.imeis[Number(campo.dataset.indice)];
   if (item) destinoDelCampo(item, campo)[campo.dataset.campo] = campo.value;
 });
 // Un campo de una reparación agregada (data-extra) escribe en esa reparación.
@@ -2194,13 +2200,6 @@ document.addEventListener("click", (evento) => {
   if (evento.target.closest(".tk-mensaje-dropdown")) return;
   cerrarMenusMensaje(null);
 });
-el.escaneoBtnLimpiar.addEventListener("click", () => {
-  escaneoImeis = [];
-  el.escaneoStatus.textContent = "";
-  el.escaneoStatus.classList.remove("is-error");
-  renderizarListaEscaneo();
-});
-el.escaneoBtnAceptar.addEventListener("click", aceptarEscaneo);
 // Filtro de lotes (selección múltiple).
 el.filtroLoteBoton.addEventListener("click", () => abrirPanelLotes(el.filtroLotePanel.hidden));
 el.filtroLoteBuscar.addEventListener("input", () => filtrarListaLotes(el.filtroLoteBuscar.value));

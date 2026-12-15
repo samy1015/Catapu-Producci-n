@@ -214,64 +214,78 @@
         <div class="subpanel" id="prod-sub-equipos" role="tabpanel" hidden>
 
         <section class="panel panel-wide" id="panel-escaneo">
-          <h2 class="panel-title">Registrar equipos (escaneo)</h2>
+          <h2 class="panel-title">Registrar equipos</h2>
 
-          <div class="controls">
-            <label class="tk-check"><input type="radio" name="escaneo-modo" id="escaneo-modo-abrir" checked /> Abrir (nuevo ingreso)</label>
-            <label class="tk-check"><input type="radio" name="escaneo-modo" id="escaneo-modo-cerrar" /> Cerrar (entrega)</label>
-          </div>
+          <div class="escaneo-columnas">
+            <!-- Asignar: técnico + origen una vez, y se escanean los IMEI -->
+            <div class="escaneo-columna">
+              <h3 class="escaneo-subtitulo">Asignar</h3>
+              <div class="controls">
+                <label class="control">
+                  <span class="control-label">Técnico</span>
+                  <select id="escaneo-tecnico">
+                    <option value="">Seleccionar</option>
+                    <option value="ABDIEL C.">ABDIEL C.</option>
+                    <option value="ALEXANDER B.">ALEXANDER B.</option>
+                    <option value="BRUCE M.">BRUCE M.</option>
+                    <option value="CRISTIAN G.">CRISTIAN G.</option>
+                    <option value="CRISTONY A.">CRISTONY A.</option>
+                    <option value="DANIEL C.">DANIEL C.</option>
+                    <option value="DIEGO F.">DIEGO F.</option>
+                    <option value="EZEQUIEL S.">EZEQUIEL S.</option>
+                    <option value="FREDDY S.">FREDDY S.</option>
+                    <option value="HERMES R.">HERMES R.</option>
+                    <option value="JACK G.">JACK G.</option>
+                    <option value="JESUS P.">JESUS P.</option>
+                    <option value="JHON R.">JHON R.</option>
+                    <option value="JOSUE O.">JOSUE O.</option>
+                    <option value="JUANPABLO A.">JUANPABLO A.</option>
+                    <option value="MARIO L.">MARIO L.</option>
+                    <option value="PIERRE B.">PIERRE B.</option>
+                    <option value="SAMY B.">SAMY B.</option>
+                    <option value="TOMAS C.">TOMAS C.</option>
+                    <option value="VICTOR A.">VICTOR A.</option>
+                  </select>
+                </label>
+                <label class="control">
+                  <span class="control-label">Origen</span>
+                  <select id="escaneo-categoria">
+                    <option value="">Seleccionar</option>
+                    <option value="Lote">Lote</option>
+                    <option value="Devolución">Devolución</option>
+                    <option value="Reparación">Reparación</option>
+                    <option value="Pieza">Pieza</option>
+                  </select>
+                </label>
+              </div>
+              <label class="control escaneo-campo-imei">
+                <span class="control-label">Escanear IMEI</span>
+                <input type="text" class="search-box" id="escaneo-abrir-input" inputmode="numeric" autocomplete="off"
+                       placeholder="Escanea un IMEI y presiona Enter" />
+              </label>
+              <div class="tk-fotos-seleccionadas escaneo-lista" id="escaneo-abrir-lista" hidden></div>
+              <div class="controls escaneo-acciones">
+                <button type="button" class="btn-refresh" id="escaneo-abrir-aceptar">Aceptar</button>
+                <button type="button" class="btn-refresh" id="escaneo-abrir-limpiar">Limpiar</button>
+              </div>
+              <p class="status-line" id="escaneo-abrir-status" aria-live="polite"></p>
+            </div>
 
-          <div class="controls" id="escaneo-campos-abrir">
-            <label class="control">
-              <span class="control-label">Técnico</span>
-              <select id="escaneo-tecnico">
-                <option value="">Técnico</option>
-                <option value="ABDIEL C.">ABDIEL C.</option>
-                <option value="ALEXANDER B.">ALEXANDER B.</option>
-                <option value="BRUCE M.">BRUCE M.</option>
-                <option value="CRISTIAN G.">CRISTIAN G.</option>
-                <option value="CRISTONY A.">CRISTONY A.</option>
-                <option value="DANIEL C.">DANIEL C.</option>
-                <option value="DIEGO F.">DIEGO F.</option>
-                <option value="EZEQUIEL S.">EZEQUIEL S.</option>
-                <option value="FREDDY S.">FREDDY S.</option>
-                <option value="HERMES R.">HERMES R.</option>
-                <option value="JACK G.">JACK G.</option>
-                <option value="JESUS P.">JESUS P.</option>
-                <option value="JHON R.">JHON R.</option>
-                <option value="JOSUE O.">JOSUE O.</option>
-                <option value="JUANPABLO A.">JUANPABLO A.</option>
-                <option value="MARIO L.">MARIO L.</option>
-                <option value="PIERRE B.">PIERRE B.</option>
-                <option value="SAMY B.">SAMY B.</option>
-                <option value="TOMAS C.">TOMAS C.</option>
-                <option value="VICTOR A.">VICTOR A.</option>
-              </select>
-            </label>
-            <label class="control">
-              <span class="control-label">Origen</span>
-              <select id="escaneo-categoria">
-                <option value="">Origen</option>
-                <option value="Lote">Lote</option>
-                <option value="Devolución">Devolución</option>
-                <option value="Reparación">Reparación</option>
-                <option value="Pieza">Pieza</option>
-              </select>
-            </label>
-          </div>
-
-          <label class="control">
-            <span class="control-label">Escanear IMEI</span>
-            <input type="text" id="escaneo-imei-input" inputmode="numeric" autocomplete="off"
-                   placeholder="Escanea o escribe un IMEI y presiona Enter, o pega una lista de IMEI" />
-          </label>
-
-          <div class="tk-fotos-seleccionadas" id="escaneo-lista" hidden></div>
-
-          <div class="controls escaneo-acciones">
-            <button type="button" class="btn-refresh" id="escaneo-btn-aceptar">Aceptar</button>
-            <button type="button" class="btn-refresh" id="escaneo-btn-limpiar">Limpiar</button>
-            <span class="status-line" id="escaneo-status"></span>
+            <!-- Cerrar: se escanea el IMEI y se elige destino por cada uno -->
+            <div class="escaneo-columna">
+              <h3 class="escaneo-subtitulo">Cerrar</h3>
+              <label class="control escaneo-campo-imei">
+                <span class="control-label">Escanear IMEI</span>
+                <input type="text" class="search-box" id="escaneo-cerrar-input" inputmode="numeric" autocomplete="off"
+                       placeholder="Escanea un IMEI y presiona Enter" />
+              </label>
+              <div class="tk-fotos-seleccionadas escaneo-lista" id="escaneo-cerrar-lista" hidden></div>
+              <div class="controls escaneo-acciones">
+                <button type="button" class="btn-refresh" id="escaneo-cerrar-aceptar">Aceptar</button>
+                <button type="button" class="btn-refresh" id="escaneo-cerrar-limpiar">Limpiar</button>
+              </div>
+              <p class="status-line" id="escaneo-cerrar-status" aria-live="polite"></p>
+            </div>
           </div>
         </section>
 

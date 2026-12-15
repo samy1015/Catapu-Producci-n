@@ -1851,16 +1851,105 @@ main {
   overflow-x: visible;
 }
 
-/* Mismo quirk de "[hidden]" empatando en especificidad con un
-   "display" fijo (acá "display: flex" de .controls) — sin este
-   override, ocultar técnico/categoría en modo "Cerrar" no surtía
-   efecto. */
-#escaneo-campos-abrir[hidden] {
+/* "Registrar equipos": dos columnas (Asignar | Cerrar) separadas por
+   una línea; en pantallas angostas, una debajo de la otra. */
+#panel-escaneo {
+  padding-bottom: 0;
+}
+
+#panel-escaneo .panel-title {
+  margin: 0 -20px;
+  padding: 0 20px 14px;
+}
+
+.escaneo-columnas {
+  display: grid;
+  /* Cerrar necesita más ancho: cada IMEI lleva sus campos en una línea. */
+  grid-template-columns: minmax(360px, 1fr) minmax(0, 2.6fr);
+  margin: 0 -20px;
+}
+
+.escaneo-columna {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 20px;
+  min-width: 0;
+}
+
+.escaneo-columna + .escaneo-columna {
+  border-left: 1px solid var(--line);
+}
+
+.escaneo-subtitulo {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.escaneo-columna select {
+  font-family: var(--font-display);
+}
+
+.escaneo-columna > .controls select {
+  min-width: 150px;
+}
+
+.escaneo-campo-imei .search-box {
+  width: 100%;
+  max-width: 560px;
+}
+
+.escaneo-columna .escaneo-acciones {
+  margin-top: 0;
+  gap: 10px;
+}
+
+.escaneo-columna .status-line {
+  margin: 0;
+}
+
+.escaneo-columna .status-line:empty {
   display: none;
 }
 
-#escaneo-lista .tk-foto-seleccionada {
+.escaneo-lista .tk-foto-seleccionada {
   flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Fila de un IMEI al cerrar: todo en una línea si cabe; el campo
+   "Reparación" es el que se achica. */
+.escaneo-lista .tk-foto-seleccionada-nombre {
+  flex: 0 0 auto;
+}
+
+.escaneo-lista .tk-escaneo-reparacion {
+  flex: 1 1 90px;
+  width: auto;
+  min-width: 70px;
+}
+
+.escaneo-lista select.tk-escaneo-campo {
+  max-width: 110px;
+  font-family: var(--font-display);
+}
+
+.escaneo-lista .tk-escaneo-mancha {
+  font-family: var(--font-display);
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .escaneo-columnas {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .escaneo-columna + .escaneo-columna {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
 }
 
 .tk-escaneo-campo {
