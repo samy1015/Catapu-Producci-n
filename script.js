@@ -522,10 +522,19 @@ function mostrarRangoDeFechasDisponible(registros) {
   const minClave = fechasValidas[0];
   const maxClave = fechasValidas[fechasValidas.length - 1];
 
+  // Hasta hoy como mínimo: se puede elegir el día de hoy aunque todavía
+  // no tenga datos (el panel simplemente sale en cero).
+  const ahora = new Date();
+  const claveDeHoy = [
+    ahora.getFullYear(),
+    String(ahora.getMonth() + 1).padStart(2, "0"),
+    String(ahora.getDate()).padStart(2, "0"),
+  ].join("-");
+  const tope = maxClave > claveDeHoy ? maxClave : claveDeHoy;
   el.fechaDesde.min = minClave;
-  el.fechaDesde.max = maxClave;
+  el.fechaDesde.max = tope;
   el.fechaHasta.min = minClave;
-  el.fechaHasta.max = maxClave;
+  el.fechaHasta.max = tope;
 
   // Al abrir la página por primera vez, mostramos solo el último día
   // con actividad (no todo el historial). Si el usuario ya eligió

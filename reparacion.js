@@ -136,7 +136,9 @@
     const max = fechas[fechas.length - 1];
     // Sin límite inferior: el usuario puede elegir fechas anteriores a lo
     // ya cargado y entonces se consultan.
-    ui.desde.max = ui.hasta.max = max;
+    // Hasta hoy como mínimo (se puede elegir hoy aunque no haya datos aún).
+    const hoyClave = claveDeFecha(new Date());
+    ui.desde.max = ui.hasta.max = max > hoyClave ? max : hoyClave;
 
     // Igual que en Producción: al abrir, el último día con actividad
     // (ignorando fechas futuras, que suelen ser errores de digitación).
