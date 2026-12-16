@@ -67,6 +67,8 @@
         <a href="#equipos" class="nav-link" data-vista="equipos">Equipos</a>
         <a href="#garantias" class="nav-link" data-vista="garantias">Garantías</a>
         <a href="#tickets" class="nav-link" data-vista="tickets">Tickets</a>
+        <!-- Solo la cuenta administradora (auth.js la quita al resto) -->
+        <a href="#configuracion" class="nav-link" data-vista="configuracion">Configuración</a>
       </nav>
 
       <div class="sidebar-footer">
@@ -81,6 +83,12 @@
 
     <!-- ============ CONTENIDO PRINCIPAL ============ -->
     <div class="main-area">
+
+    <!-- Cuenta sin ningún permiso (ver auth.js) -->
+    <div class="sin-acceso" id="sin-acceso" hidden>
+      <h1 class="page-title">Tu cuenta todavía no tiene acceso</h1>
+      <p>Pídele al administrador que te dé permisos en Configuración y vuelve a entrar.</p>
+    </div>
 
     <!-- ---------- Vista: Producción ---------- -->
     <div class="vista" id="vista-produccion">
@@ -825,6 +833,31 @@
 
     </div><!-- /vista-tickets -->
 
+    <!-- ---------- Vista: Configuración (solo administrador) ---------- -->
+    <div class="vista" id="vista-configuracion" hidden>
+
+      <header class="topbar">
+        <h1 class="page-title">Configuración</h1>
+        <div class="controls">
+          <button type="button" class="btn-refresh" id="cfg-btn-nuevo">+ Nuevo usuario</button>
+          <button type="button" class="btn-refresh" id="cfg-btn-refrescar" title="Volver a cargar los usuarios">
+            <span class="refresh-icon">↻</span> Actualizar
+          </button>
+        </div>
+      </header>
+
+      <main>
+        <section class="panel panel-wide" id="panel-usuarios">
+          <h2 class="panel-title">Usuarios y permisos</h2>
+          <p class="status-line" id="cfg-status" aria-live="polite" hidden></p>
+          <div class="cfg-layout">
+            <div class="cfg-lista" id="cfg-lista" role="list"></div>
+            <form class="cfg-editor" id="cfg-editor" hidden></form>
+          </div>
+        </section>
+      </main>
+    </div><!-- /vista-configuracion -->
+
     </div>
   </div>
 
@@ -837,5 +870,6 @@
   <script src="equipos.js"></script>
   <script src="garantias.js"></script>
   <script src="tickets.js"></script>
+  <script src="configuracion.js"></script>
 </body>
 </html>

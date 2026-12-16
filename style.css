@@ -4031,3 +4031,151 @@ main {
   border-radius: 8px;
   font-size: 13px;
 }
+
+/* ============================================
+   CONFIGURACIÓN (usuarios y permisos)
+   ============================================ */
+.sin-acceso {
+  padding: 48px 32px;
+  color: var(--text-dim);
+}
+
+.sin-acceso .page-title {
+  margin-bottom: 8px;
+}
+
+.cfg-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.cfg-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cfg-usuario {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.cfg-usuario:hover {
+  background: var(--fila-hover);
+}
+
+.cfg-usuario.is-seleccionado {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.cfg-usuario-texto {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cfg-usuario-nombre {
+  font-family: var(--font-display);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cfg-usuario-correo {
+  color: var(--text-dim);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cfg-badge {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
+.cfg-badge--admin {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.cfg-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 20px 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.cfg-editor[hidden] {
+  display: none;
+}
+
+.cfg-campos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px 16px;
+}
+
+.cfg-campos .search-box,
+.cfg-campos select {
+  width: 100%;
+  max-width: none;
+}
+
+.cfg-campos input[readonly] {
+  color: var(--text-dim);
+}
+
+.cfg-grupos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.cfg-grupo {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.cfg-grupo legend {
+  padding: 0 6px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: var(--heading);
+}
+
+.cfg-nota {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .cfg-layout {
+    grid-template-columns: 1fr;
+  }
+}

@@ -40,7 +40,7 @@
 //           `etag`, solo {sinCambios:true} (para el "en vivo").
 //   POST {accion:"editarCelda", hoja, fila, columna, valor, imeiOriginal} / {accion:"agregarFila", hoja, valores}
 //        / {accion:"borrarFila", hoja, fila, imeiOriginal} (la fila entera; las de abajo suben)
-//        -> edición manual de emergencia en Equipos (cuentas de CORREOS_EDICION)
+//        -> edición manual de emergencia en Equipos (permiso accion.editar)
 //   POST {accion:"estadoCola" | "procesarCola" | "descartarConflictos"} -> copia al Excel
 //        (solo la cuenta administradora)
 //   POST {accion:"recargarDesdeExcel", hoja} -> el Excel vuelve a mandar en ESA hoja:
@@ -51,6 +51,9 @@
 // Excel por detrás (procesarCola). Nadie debe editar el Excel a mano.
 //   ?accion=version[&desde=VERSION] -> {version, hojas}: versión de los datos y
 //        hojas que cambiaron desde `desde` (respaldo del "en vivo", ver avisarCambio)
+//   POST {accion:"usuarios" | "guardarUsuario" | "crearUsuario"} -> vista
+//        "Configuración": cuentas y permisos (solo administrador)
+//   Cada ruta revisa los permisos de la cuenta (tabla usuarios).
 //   ?accion=recorrido&imeis=IMEI[,IMEI2] -> movimientos de ese equipo en EQUI. POR TEC.,
 //        REPARADOS, DEVOLUCIONES, MUERTOS, PIEZA y REPARACION (para la tarjeta del IMEI)
 //   POST {accion:"registrarDevoluciones", items:[{imei, modelo, observacion}]}
@@ -133,32 +136,82 @@ entorno.serve(async (req: Request) => {
     const cuerpo = req.method === "POST" ? await req.json().catch(() => ({})) : {};
     const accion = cuerpo.accion || p.accion || "";
 
+    // Permisos de la cuenta (tabla "usuarios", ver supabase/usuarios.sql).
+    const correo = correoDelToken(req);
+    const yo = await permisosDe(correo);
+    const sinPermiso = () => responder({ error: "Tu cuenta no tiene permiso para esto. Pídeselo al administrador." }, 403);
+    const algunoDe = (prefijo: string) => yo.admin || [...yo.permisos].some((k) => k.startsWith(prefijo));
+    const puede = (clave: string) => yo.admin || yo.permisos.has(clave);
+
     let resultado: unknown;
-    if (accion === "diagnostico") resultado = await diagnostico();
-    else if (accion === "registrarEntregas") resultado = await registrarEntregas(cuerpo);
-    else if (accion === "registrarPulidos") resultado = await registrarPulidos(cuerpo);
+    if (accion === "diagnostico") {
+      if (!yo.admin) return sinPermiso();
+      resultado = await diagnostico();
+    }
+    else if (accion === "registrarEntregas") {
+      if (!puede("accion.registrar_equipos")) return sinPermiso();
+      resultado = await registrarEntregas(cuerpo);
+    }
+    else if (accion === "registrarPulidos") {
+      if (!puede("produccion.pulidos")) return sinPermiso();
+      resultado = await registrarPulidos(cuerpo);
+    }
     else if (["estadoCola", "procesarCola", "descartarConflictos", "recargarDesdeExcel"].includes(accion)) {
-      if (correoDelToken(req) !== CORREO_ADMIN) return responder({ error: "Solo la cuenta administradora puede ver la copia al Excel." }, 403);
+      if (!yo.admin) return responder({ error: "Solo la cuenta administradora puede ver la copia al Excel." }, 403);
       resultado = accion === "estadoCola" ? await estadoCola()
         : accion === "procesarCola" ? await procesarColaAhora()
         : accion === "recargarDesdeExcel" ? await recargarDesdeExcel(String(cuerpo.hoja || ""))
         : await descartarConflictos();
     }
+    else if (["usuarios", "guardarUsuario", "crearUsuario"].includes(accion)) {
+      if (!yo.admin) return responder({ error: "Solo la cuenta administradora puede ver la configuración." }, 403);
+      resultado = accion === "usuarios" ? await listarUsuarios()
+        : accion === "guardarUsuario" ? await guardarUsuario(cuerpo)
+        : await crearUsuario(cuerpo);
+    }
     else if (accion === "editarCelda" || accion === "agregarFila" || accion === "borrarFila") {
-      const correo = correoDelToken(req);
-      if (!CORREOS_EDICION.includes(correo)) return responder({ error: "Tu cuenta no tiene permiso para editar." }, 403);
+      if (!puede("accion.editar") || !puede(`equipos.${String(cuerpo.hoja || "")}`)) {
+        return responder({ error: "Tu cuenta no tiene permiso para editar." }, 403);
+      }
       resultado = accion === "editarCelda" ? await editarCelda(cuerpo)
         : accion === "agregarFila" ? await agregarFila(cuerpo)
         : await borrarFila(cuerpo, correo);
     }
     else if (accion === "version") resultado = await versionBD(String(p.desde || ""));
-    else if (accion === "hojasEquipos") resultado = await hojasEquipos(String(p.etag || ""), String(p.hojas || ""));
-    else if (accion === "recorrido") resultado = await recorrido(String(p.imeis || ""));
-    else if (accion === "registrarDevoluciones") resultado = await registrarDevoluciones(cuerpo);
-    else if (accion === "reparaciones") resultado = await reparaciones(fechaValida(p.desde), fechaValida(p.hasta));
-    else if (p.imei) resultado = await buscarPorImei(p.imei);
-    else if (p.entregas) resultado = await entregas();
-    else resultado = await resumen();
+    else if (accion === "hojasEquipos") {
+      const pedidas = String(p.hojas || "");
+      const nombres = (pedidas ? pedidas.split(",").map((h) => h.trim().toUpperCase()) : HOJAS_EQUIPOS)
+        .filter((h) => puede(`equipos.${h}`));
+      if (!nombres.length) {
+        if (pedidas) return sinPermiso();
+        resultado = { etag: "sin-permiso", hojas: {} };
+      } else resultado = await hojasEquipos(String(p.etag || ""), nombres.join(","));
+    }
+    else if (accion === "recorrido") {
+      if (!algunoDe("produccion.") && !algunoDe("equipos.")) return sinPermiso();
+      resultado = await recorrido(String(p.imeis || ""));
+    }
+    else if (accion === "registrarDevoluciones") {
+      if (!puede("accion.devoluciones")) return sinPermiso();
+      resultado = await registrarDevoluciones(cuerpo);
+    }
+    else if (accion === "reparaciones") {
+      if (!puede("reparacion")) return sinPermiso();
+      resultado = await reparaciones(fechaValida(p.desde), fechaValida(p.hasta));
+    }
+    else if (p.imei) {
+      if (!algunoDe("produccion.") && !algunoDe("equipos.") && !puede("tickets")) return sinPermiso();
+      resultado = await buscarPorImei(p.imei);
+    }
+    else if (p.entregas) {
+      if (!puede("produccion.equipos")) return sinPermiso();
+      resultado = await entregas();
+    }
+    else {
+      // El resumen también alimenta "Equipos por técnico" y "Pulidos" (modelo de cada IMEI).
+      if (!algunoDe("produccion.")) return sinPermiso();
+      resultado = await resumen();
+    }
 
     return responder(resultado);
   } catch (err) {
@@ -1532,10 +1585,9 @@ async function recorrido(imeisTexto: string) {
 // "Escrituras" más abajo). Ya no se copia nada del Excel a la base.
 // Cada fila de la tabla es una fila del Excel (hoja + número de fila);
 // los encabezados de cada hoja están en sync_estado.columnas.
+// La cuenta administradora: tiene todos los permisos y es la única que
+// entra a "Configuración". El resto, según la tabla "usuarios".
 const CORREO_ADMIN = "s.bazalarez@catapu.com";
-// Pueden usar la edición manual de emergencia en Equipos (editarCelda).
-// Mantener igual que CORREOS_EDICION en auth.js.
-const CORREOS_EDICION = [CORREO_ADMIN, "v.chappa@catapu.com", "f.loayza@catapu.com"];
 const HOJAS_ANUALES_BD = ["2025", "2026"];
 
 type TipoCampo = "texto" | "fecha" | "numero" | "hora";
@@ -2404,7 +2456,7 @@ async function filasPorImeiDesdeBD(hoja: string, imeis: string[]) {
   return filas.map((f) => f.celdas);
 }
 
-// ---- Edición manual (emergencia, cuentas de CORREOS_EDICION) ----
+// ---- Edición manual (emergencia, permiso accion.editar) ----
 // Se guarda en la base de datos; el Excel se actualiza por detrás.
 const COLUMNAS_NO_EDITABLES = ["DIAS", "DIAS EN PIEZAS"]; // fórmulas
 
@@ -2538,4 +2590,116 @@ function correoDelToken(req: Request) {
   } catch {
     return "";
   }
+}
+
+// ------------------------------------------------------------
+// Usuarios y permisos (supabase/usuarios.sql)
+// ------------------------------------------------------------
+// Claves que se pueden dar (igual que en configuracion.js).
+const CLAVES_PERMISO = [
+  "produccion.resumen", "produccion.equipos", "produccion.pulidos", "reparacion",
+  "equipos.2025", "equipos.2026", "equipos.EQUI. POR TEC.", "equipos.DEVOLUCIONES",
+  "equipos.MUERTOS", "equipos.PIEZA", "equipos.REPARACION", "equipos.REPARADOS",
+  "garantias", "tickets", "accion.registrar_equipos", "accion.devoluciones", "accion.editar",
+];
+
+// Se guarda un momento para no consultar la tabla en cada llamada.
+const permisosCache = new Map<string, { admin: boolean; permisos: Set<string>; vence: number }>();
+
+async function permisosDe(correo: string) {
+  if (correo === CORREO_ADMIN) return { admin: true, permisos: new Set(CLAVES_PERMISO) };
+  const guardado = permisosCache.get(correo);
+  if (guardado && guardado.vence > Date.now()) return guardado;
+  let permisos = new Set<string>();
+  if (correo) {
+    const filas = (await bd(`usuarios?correo=eq.${enc(correo)}&select=permisos,activo`)) || [];
+    if (filas[0]?.activo) permisos = new Set((filas[0].permisos || []) as string[]);
+  }
+  const resultado = { admin: false, permisos, vence: Date.now() + 30_000 };
+  permisosCache.set(correo, resultado);
+  return resultado;
+}
+
+// Auth de Supabase (API de administración, con la service role).
+async function authAdmin(ruta: string, opciones: { method?: string; body?: unknown } = {}): Promise<any> {
+  const resp = await fetch(`${SUPABASE_URL}/auth/v1/admin/${ruta}`, {
+    method: opciones.method || "GET",
+    headers: {
+      apikey: SUPABASE_SERVICE_KEY,
+      Authorization: "Bearer " + SUPABASE_SERVICE_KEY,
+      "Content-Type": "application/json",
+    },
+    body: opciones.body === undefined ? undefined : JSON.stringify(opciones.body),
+  });
+  const texto = await resp.text();
+  const datos = texto ? JSON.parse(texto) : {};
+  if (!resp.ok) throw new Error(datos.msg || datos.message || datos.error_description || `Error de Auth (${resp.status})`);
+  return datos;
+}
+
+// Todas las cuentas que pueden iniciar sesión + sus permisos.
+async function listarUsuarios() {
+  const [auth, filas] = await Promise.all([
+    authAdmin("users?per_page=1000"),
+    bd("usuarios?select=correo,nombre,rol,permisos,activo&order=correo"),
+  ]);
+  const porCorreo = new Map<string, any>((filas || []).map((f: any) => [f.correo, f]));
+  const cuentas = new Map<string, any>();
+  for (const u of auth.users || []) {
+    const correo = String(u.email || "").toLowerCase();
+    if (!correo) continue;
+    const fila = porCorreo.get(correo);
+    cuentas.set(correo, {
+      correo,
+      nombre: fila?.nombre || "",
+      rol: fila?.rol || "Sin acceso",
+      permisos: fila?.permisos || [],
+      activo: fila ? fila.activo : false,
+      admin: correo === CORREO_ADMIN,
+      ultimoIngreso: u.last_sign_in_at || null,
+      tieneCuenta: true,
+    });
+  }
+  // Filas sin cuenta de inicio de sesión (p. ej. borrada en Supabase).
+  for (const [correo, fila] of porCorreo) {
+    if (!cuentas.has(correo)) cuentas.set(correo, { ...fila, admin: false, ultimoIngreso: null, tieneCuenta: false });
+  }
+  const usuarios = [...cuentas.values()].sort((a, b) =>
+    Number(b.admin) - Number(a.admin) || (a.nombre || a.correo).localeCompare(b.nombre || b.correo, "es"));
+  return { usuarios, claves: CLAVES_PERMISO };
+}
+
+function datosUsuario(c: Record<string, unknown>) {
+  const correo = String(c.correo || "").trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(correo)) throw new Error("Correo inválido.");
+  if (correo === CORREO_ADMIN) throw new Error("La cuenta administradora siempre tiene todos los permisos.");
+  const permisos = Array.isArray(c.permisos)
+    ? [...new Set((c.permisos as unknown[]).map(String))].filter((k) => CLAVES_PERMISO.includes(k))
+    : [];
+  return {
+    correo,
+    nombre: String(c.nombre || "").trim().slice(0, 80),
+    rol: String(c.rol || "Personalizado").trim().slice(0, 40),
+    permisos,
+    activo: c.activo !== false,
+    actualizado: new Date().toISOString(),
+  };
+}
+
+async function guardarUsuario(c: Record<string, unknown>) {
+  const fila = datosUsuario(c);
+  await bd("usuarios?on_conflict=correo", { method: "POST", body: fila, prefer: "resolution=merge-duplicates" });
+  permisosCache.delete(fila.correo);
+  return { ok: true };
+}
+
+// Crea la cuenta de inicio de sesión (con una clave temporal) y sus permisos.
+async function crearUsuario(c: Record<string, unknown>) {
+  const fila = datosUsuario(c);
+  const clave = String(c.clave || "");
+  if (clave.length < 8) throw new Error("La clave temporal debe tener al menos 8 caracteres.");
+  await authAdmin("users", { method: "POST", body: { email: fila.correo, password: clave, email_confirm: true } });
+  await bd("usuarios?on_conflict=correo", { method: "POST", body: fila, prefer: "resolution=merge-duplicates" });
+  permisosCache.delete(fila.correo);
+  return { ok: true };
 }

@@ -290,6 +290,8 @@ let cargandoEntregas = false;
 let entregasPendiente = false;
 
 async function cargarEntregas({ silencioso = false } = {}) {
+  // Sin permiso para "Equipos por técnico" no se pide (la función lo negaría).
+  if (window.puede && !window.puede("produccion.equipos")) return;
   // Si ya hay una carga en curso, se hace otra al terminar (con lo último).
   if (cargandoEntregas) {
     entregasPendiente = true;
@@ -2070,9 +2072,10 @@ function mostrarSubpestanaProduccion(nombre) {
     boton.classList.toggle("is-activa", activa);
     boton.setAttribute("aria-selected", String(activa));
   });
-  document.getElementById("prod-sub-resumen").hidden = nombre !== "resumen";
-  document.getElementById("prod-sub-equipos").hidden = nombre !== "equipos";
-  document.getElementById("prod-sub-pulidos").hidden = nombre !== "pulidos";
+  // Solo las que quedaron (auth.js quita las que la cuenta no puede ver).
+  document.querySelectorAll("#vista-produccion .subpanel").forEach((panel) => {
+    panel.hidden = panel.id !== `prod-sub-${nombre}`;
+  });
   document.querySelectorAll("#vista-produccion .solo-resumen").forEach((control) => {
     control.hidden = nombre !== "resumen";
   });
@@ -2090,11 +2093,19 @@ document.querySelectorAll("#vista-produccion .subpestana").forEach((boton) => {
   boton.addEventListener("click", () => mostrarSubpestanaProduccion(boton.dataset.subpestana));
 });
 
-try {
-  const guardada = localStorage.getItem(CLAVE_SUBPESTANA);
-  if (guardada === "equipos" || guardada === "pulidos") mostrarSubpestanaProduccion(guardada);
-} catch (error) {
-  // ídem: se queda en "Resumen"
+// Al arrancar (ya aplicados los permisos): la última elegida si la
+// cuenta todavía la ve; si no, la primera que le quede.
+function elegirSubpestanaInicial() {
+  const disponibles = [...document.querySelectorAll("#vista-produccion .subpestana[data-subpestana]")]
+    .map((boton) => boton.dataset.subpestana);
+  if (!disponibles.length) return;
+  let guardada = null;
+  try {
+    guardada = localStorage.getItem(CLAVE_SUBPESTANA);
+  } catch (error) {
+    // sin almacenamiento: la primera
+  }
+  mostrarSubpestanaProduccion(disponibles.includes(guardada) ? guardada : disponibles[0]);
 }
 el.fechaDesde.addEventListener("change", aplicarFiltrosYRenderizar);
 el.fechaHasta.addEventListener("change", aplicarFiltrosYRenderizar);
@@ -2344,7 +2355,10 @@ const cargadoresDeVista = {
 };
 
 function mostrarVista(nombre) {
-  if (!document.getElementById(`vista-${nombre}`)) nombre = "produccion";
+  // Vista que no existe (o que la cuenta no puede ver): la primera del menú.
+  if (!document.getElementById(`vista-${nombre}`)) {
+    nombre = document.querySelector(".nav-link[data-vista]")?.dataset.vista || "";
+  }
 
   document.querySelectorAll(".vista").forEach((vista) => {
     vista.hidden = vista.id !== `vista-${nombre}`;
@@ -2366,6 +2380,7 @@ window.addEventListener("hashchange", () => mostrarVista(vistaDesdeHash()));
 // reparacion.js/garantias.js/tickets.js ya registraron su cargador en
 // cargadoresDeVista (auth.js espera a DOMContentLoaded antes de llamarla).
 window.iniciarApp = function () {
+  elegirSubpestanaInicial();
   mostrarVista(vistaDesdeHash());
   Object.values(cargadoresDeVista).forEach((cargar) => cargar());
 };

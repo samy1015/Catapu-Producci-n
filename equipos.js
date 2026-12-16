@@ -693,8 +693,13 @@
     });
   }
 
+  // Hojas que la cuenta puede ver (auth.js quita las demás pestañas).
+  const hojasVisibles = () => [...document.querySelectorAll(".eq-subpestana[data-hoja]")].map((b) => b.dataset.hoja);
+
   function elegirHoja(hoja) {
-    if (!TITULOS[hoja]) hoja = HOJA_DEVOLUCIONES;
+    const visibles = hojasVisibles();
+    if (!visibles.includes(hoja)) hoja = visibles.includes(HOJA_DEVOLUCIONES) ? HOJA_DEVOLUCIONES : visibles[0];
+    if (!hoja) return;
     cerrarMenuFiltro();
     if (hoja !== hojaActiva) cerrarNuevaFila();
     hojaActiva = hoja;
@@ -1004,7 +1009,10 @@
   // Al abrir la página se cargan todas las hojas (así ya están listas al entrar).
   cargadoresDeVista.equipos = () => {
     if (cola.boton && document.contains(cola.boton)) revisarCola();
-    cargarGrupo("chicas");
-    ANUALES.forEach((hoja) => cargarGrupo(hoja));
+    // Ya con los permisos aplicados: si la hoja guardada ya no se ve, otra.
+    elegirHoja(hojaActiva);
+    const visibles = hojasVisibles();
+    if (visibles.some((h) => grupoDe(h) === "chicas")) cargarGrupo("chicas");
+    ANUALES.filter((hoja) => visibles.includes(hoja)).forEach((hoja) => cargarGrupo(hoja));
   };
 })();

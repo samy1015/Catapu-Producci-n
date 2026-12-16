@@ -1,5 +1,5 @@
 // ============================================================
-// AUTENTICACIÓN (Supabase Auth) — protege las 4 pestañas del dashboard
+// AUTENTICACIÓN (Supabase Auth) y permisos por cuenta
 // ------------------------------------------------------------
 // Se carga ANTES que script.js/reparacion.js/garantias.js/tickets.js
 // (necesita registrar `supabaseCliente` como global antes de que
@@ -49,31 +49,78 @@ async function cargarClaveAppsScript() {
   }
 }
 
-// Garantías y Tickets son solo para la cuenta administradora. Al resto
-// se le quitan las pestañas (enlace + vista + cargador) antes de que
-// arranque la app, así ni se piden esos datos. La protección real de
-// Tickets está en Supabase (supabase/permisos.sql): sus tablas y fotos
-// solo responden a esta cuenta.
+// Permisos de la cuenta (tabla "usuarios", ver supabase/usuarios.sql;
+// se administran en la vista "Configuración"). Lo que no tiene permiso
+// se quita de la página (enlace, vista, subpestaña, panel) antes de que
+// arranque la app, así ni se piden esos datos. La protección real está
+// en Supabase: la función "produccion" y las reglas de las tablas
+// revisan los mismos permisos.
 const CORREO_ADMIN = "s.bazalarez@catapu.com";
-const VISTAS_SOLO_ADMIN = ["garantias", "tickets"];
-// Edición manual de emergencia en Equipos (.solo-edicion): la cuenta
-// administradora y estas. Igual que CORREOS_EDICION en la función
-// "produccion" (ahí está la protección real).
-const CORREOS_EDICION = [CORREO_ADMIN, "v.chappa@catapu.com", "f.loayza@catapu.com"];
+window.esAdmin = false;
+window.permisosUsuario = new Set();
+// ¿La cuenta tiene este permiso? (clave exacta, p. ej. "equipos.2026")
+window.puede = (clave) => window.esAdmin || window.permisosUsuario.has(clave);
+// ¿Tiene alguno que empiece así? (p. ej. "equipos." = alguna hoja)
+window.puedeAlguno = (prefijo) => window.esAdmin || [...window.permisosUsuario].some((k) => k.startsWith(prefijo));
+
+const quitar = (elemento) => elemento?.remove();
 
 async function aplicarPermisos() {
   const { data } = await supabaseCliente.auth.getUser();
   const correo = String(data.user?.email || "").trim().toLowerCase();
-  if (!CORREOS_EDICION.includes(correo)) {
-    document.querySelectorAll(".solo-edicion").forEach((elemento) => elemento.remove());
+  window.esAdmin = correo === CORREO_ADMIN;
+  if (!window.esAdmin) {
+    const { data: fila } = await supabaseCliente
+      .from("usuarios")
+      .select("permisos, activo")
+      .eq("correo", correo)
+      .maybeSingle();
+    window.permisosUsuario = new Set(fila?.activo ? fila.permisos || [] : []);
   }
-  if (correo === CORREO_ADMIN) return;
-  document.querySelectorAll(".solo-admin").forEach((elemento) => elemento.remove());
-  VISTAS_SOLO_ADMIN.forEach((vista) => {
-    document.querySelector(`.nav-link[data-vista="${vista}"]`)?.remove();
-    document.getElementById(`vista-${vista}`)?.remove();
+  const puede = window.puede;
+
+  if (!window.esAdmin) {
+    document.querySelectorAll(".solo-admin").forEach(quitar);
+    quitar(document.querySelector('.nav-link[data-vista="configuracion"]'));
+    quitar(document.getElementById("vista-configuracion"));
+    delete cargadoresDeVista.configuracion;
+  }
+  if (!puede("accion.editar")) document.querySelectorAll(".solo-edicion").forEach(quitar);
+
+  // Subpestañas de Producción y paneles de registro.
+  document.querySelectorAll("#vista-produccion .subpestana[data-subpestana]").forEach((boton) => {
+    const sub = boton.dataset.subpestana;
+    if (!puede(`produccion.${sub}`)) {
+      quitar(boton);
+      quitar(document.getElementById(`prod-sub-${sub}`));
+    }
+  });
+  if (!puede("accion.registrar_equipos")) quitar(document.getElementById("panel-escaneo"));
+
+  // Hojas de Equipos.
+  document.querySelectorAll(".eq-subpestana[data-hoja]").forEach((boton) => {
+    if (!puede(`equipos.${boton.dataset.hoja}`)) quitar(boton);
+  });
+  if (!puede("accion.devoluciones")) quitar(document.getElementById("eq-panel-devolucion"));
+
+  // Vistas completas: se quedan si tienen al menos un permiso.
+  const vistaPermitida = {
+    produccion: window.puedeAlguno("produccion."),
+    reparacion: puede("reparacion"),
+    equipos: window.puedeAlguno("equipos."),
+    garantias: puede("garantias"),
+    tickets: puede("tickets"),
+  };
+  Object.entries(vistaPermitida).forEach(([vista, permitida]) => {
+    if (permitida) return;
+    quitar(document.querySelector(`.nav-link[data-vista="${vista}"]`));
+    quitar(document.getElementById(`vista-${vista}`));
     delete cargadoresDeVista[vista];
   });
+
+  // Sin ninguna vista: aviso en lugar del dashboard.
+  const sinAcceso = !document.querySelector(".nav-link[data-vista]");
+  document.getElementById("sin-acceso").hidden = !sinAcceso;
 }
 
 async function mostrarApp() {
