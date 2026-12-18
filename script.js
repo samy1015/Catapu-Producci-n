@@ -1167,6 +1167,12 @@ const ESCANEO_CATEGORIAS_REPARACION = ["Lote", "Reparación"];
 // Con destino Pieza o Muertos, el campo de texto ya no es "Reparación":
 // es la observación (pieza que falta) o el motivo, y va a esas hojas.
 const ESCANEO_DETALLE_POR_DESTINO = { Pieza: "Observación (pieza)", Muertos: "Motivo" };
+// Todos los destinos permiten anotar reparaciones salvo Muertos
+// (con Pieza se puede anotar una reparación hecha además de la observación).
+const ESCANEO_SIN_REPARACION = ["Muertos"];
+function escaneoConReparacion(destino) {
+  return !ESCANEO_SIN_REPARACION.includes(destino);
+}
 // Mensaje y mancha leve solo se marcan (y se guardan) con destino Encaje.
 const ESCANEO_CON_MENSAJE_Y_MANCHA = ["Encaje"];
 // Con destino Reparación se pide además la FALLA (va a la hoja REPARACION).
@@ -1231,6 +1237,11 @@ function renderizarListaEscaneo(modo) {
             ? `<input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="detalle"
                placeholder="${ESCANEO_DETALLE_POR_DESTINO[destino]}" value="${escaparHtml(detalle)}"
                aria-label="${ESCANEO_DETALLE_POR_DESTINO[destino]} de ${escaparHtml(imei)}" />`
+            : ""
+        }
+        ${
+          !escaneoConReparacion(destino)
+            ? ""
             : `<input type="text" class="tk-escaneo-campo tk-escaneo-reparacion" data-indice="${indice}" data-campo="reparacion"
                placeholder="Reparación" value="${escaparHtml(reparacion)}" aria-label="Reparación de ${escaparHtml(imei)}" />
         <select class="tk-escaneo-campo" data-indice="${indice}" data-campo="categoria" aria-label="Categoría de ${escaparHtml(imei)}">
@@ -1412,7 +1423,7 @@ async function aceptarEscaneo(modo) {
     }
     // Todas las reparaciones de cada equipo (la principal + las agregadas con "+ Reparación").
     const reparacionesDe = (item) =>
-      conDetalle(item)
+      !escaneoConReparacion(item.destino)
         ? []
         : [{ reparacion: item.reparacion, categoria: item.categoria, tecnico: item.tecnicoReparacion }, ...item.extras]
             .filter((r) => r.reparacion.trim());
@@ -1429,8 +1440,8 @@ async function aceptarEscaneo(modo) {
       mensaje: conMensajeYMancha(item) ? item.mensaje.slice().sort((a, b) => a - b).join(" - ") : "",
       destino: item.destino,
       mancha: conMensajeYMancha(item) && item.mancha ? "LEVE" : "",
-      // Pieza/Muertos no registran reparación: su texto va como observación/motivo.
-      reparacion: conDetalle(item) ? "" : item.reparacion.trim(),
+      // Muertos no registra reparación; Pieza sí puede (además de su observación).
+      reparacion: escaneoConReparacion(item.destino) ? item.reparacion.trim() : "",
       detalle: conDetalle(item) ? item.detalle.trim().toUpperCase() : "",
       falla: item.destino === ESCANEO_DESTINO_REPARACION ? item.falla.trim().toUpperCase() : "",
       lote: (mapaImeiTaller.get(item.imei) || {}).lote || "",
