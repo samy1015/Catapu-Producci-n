@@ -803,10 +803,76 @@ function renderizarResumen(registrosBateria, encajados, registrosPulido) {
   el.statPulidos.textContent = registrosPulido.length;
 
   renderizarBarrasVerticales(el.barrasChequeo, porTecnicoChequeo, encajados.length);
-  renderizarRanking(el.rankingBateria, contarPorCampo(registrosBateria, "tecnicoBateria"));
+  ultimosBateria = registrosBateria;
+  renderizarRankingBateria();
   renderizarRanking(el.rankingPulido, contarPorCampo(registrosPulido, "pulidor"));
   renderizarRanking(el.rankingChequeo, porTecnicoChequeo, { seleccionable: true, seleccionado: tecnicoChequeoSeleccionado });
   renderizarModelosEncajados();
+}
+
+// "Cambios de batería": clic en un técnico -> debajo se ve a dónde se
+// fueron sus equipos (Encaje / Pieza / Reparación / Muertos). El destino
+// sale de "Equipos por técnico": el primer cierre de ese IMEI desde el
+// día del cambio de batería. Uno abierto a la vez.
+let ultimosBateria = [];
+let tecnicoBateriaSeleccionado = null;
+const DESTINOS_BATERIA = [
+  ["ENCAJE", "Encaje", "is-encaje"],
+  ["PIEZA", "Pieza", "is-pieza"],
+  ["REPARACION", "Reparación", "is-reparacion"],
+  ["MUERTOS", "Muertos", "is-muertos"],
+];
+
+function destinoTrasBateria(registro) {
+  const cierres = registrosEntregas
+    .filter((r) => r.imei === registro.imei && r.estado === "CERRADO" && r.destino && r.fechaEntrega >= registro.fechaBateria)
+    .sort((a, b) => (a.fechaEntrega + a.horaEntrega).localeCompare(b.fechaEntrega + b.horaEntrega));
+  if (cierres.length) return cierres[0].destino;
+  if (registrosEntregas.some((r) => r.imei === registro.imei && r.estado === "ABIERTO")) return "EN PROCESO";
+  return "";
+}
+
+function renderizarRankingBateria() {
+  const conteo = contarPorCampo(ultimosBateria, "tecnicoBateria");
+  if (tecnicoBateriaSeleccionado && !conteo.some(([n]) => n === tecnicoBateriaSeleccionado)) {
+    tecnicoBateriaSeleccionado = null;
+  }
+  renderizarRanking(el.rankingBateria, conteo, {
+    seleccionable: true,
+    seleccionado: tecnicoBateriaSeleccionado,
+    titulo: (nombre) => `Ver a dónde se fueron los equipos de ${nombre}`,
+  });
+  if (!tecnicoBateriaSeleccionado) return;
+
+  const cuenta = new Map();
+  ultimosBateria
+    .filter((r) => r.tecnicoBateria === tecnicoBateriaSeleccionado)
+    .forEach((r) => {
+      const destino = destinoTrasBateria(r);
+      cuenta.set(destino, (cuenta.get(destino) || 0) + 1);
+    });
+  const chip = (texto, n, clase) =>
+    `<span class="bateria-destino ${clase}"><span class="bateria-destino-n">${n}</span> ${texto}</span>`;
+  // Solo los destinos que tienen equipos.
+  const chips = DESTINOS_BATERIA.filter(([clave]) => cuenta.get(clave)).map(([clave, texto, clase]) => chip(texto, cuenta.get(clave), clase));
+  const conocidos = new Set([...DESTINOS_BATERIA.map(([c]) => c), "EN PROCESO", ""]);
+  const otros = [...cuenta].filter(([d]) => !conocidos.has(d)).reduce((t, [, n]) => t + n, 0);
+  if (otros) chips.push(chip("Otro destino", otros, "is-otro"));
+  if (cuenta.get("EN PROCESO")) chips.push(chip("Aún con el técnico", cuenta.get("EN PROCESO"), "is-otro"));
+  if (cuenta.get("")) chips.push(chip("Sin registro de cierre", cuenta.get(""), "is-otro"));
+
+  const detalle = document.createElement("div");
+  detalle.className = "bateria-destinos";
+  detalle.innerHTML = chips.join("");
+  const fila = [...el.rankingBateria.querySelectorAll(".ranking-row")].find((f) => f.dataset.nombre === tecnicoBateriaSeleccionado);
+  if (fila) fila.after(detalle);
+}
+
+function seleccionarTecnicoBateria(nombre) {
+  tecnicoBateriaSeleccionado = nombre && nombre !== tecnicoBateriaSeleccionado ? nombre : null;
+  renderizarRankingBateria();
+  const fila = [...el.rankingBateria.querySelectorAll(".ranking-row")].find((f) => f.dataset.nombre === tecnicoBateriaSeleccionado);
+  if (fila) fila.focus();
 }
 
 function renderizarModelosEncajados() {
@@ -1010,7 +1076,7 @@ function renderizarBarrasVerticales(contenedor, entradas, total) {
 }
 
 // `seleccionable`: cada fila es un botón (ver seleccionarTecnicoChequeo).
-function renderizarRanking(contenedor, entradas, { seleccionable = false, seleccionado = null } = {}) {
+function renderizarRanking(contenedor, entradas, { seleccionable = false, seleccionado = null, titulo = null } = {}) {
   contenedor.innerHTML = "";
 
   if (entradas.length === 0) {
@@ -1032,7 +1098,7 @@ function renderizarRanking(contenedor, entradas, { seleccionable = false, selecc
       fila.tabIndex = 0;
       fila.setAttribute("role", "button");
       fila.setAttribute("aria-pressed", String(nombre === seleccionado));
-      fila.title = `Ver los equipos de ${nombre}`;
+      fila.title = titulo ? titulo(nombre) : `Ver los equipos de ${nombre}`;
     }
     fila.innerHTML = `
       <span class="ranking-name">${escaparHtml(nombre)}</span>
@@ -2308,6 +2374,17 @@ el.rankingChequeo.addEventListener("keydown", (evento) => {
   if (fila && (evento.key === "Enter" || evento.key === " ")) {
     evento.preventDefault();
     seleccionarTecnicoChequeo(fila.dataset.nombre);
+  }
+});
+el.rankingBateria.addEventListener("click", (evento) => {
+  const fila = evento.target.closest(".ranking-row--seleccionable");
+  if (fila) seleccionarTecnicoBateria(fila.dataset.nombre);
+});
+el.rankingBateria.addEventListener("keydown", (evento) => {
+  const fila = evento.target.closest(".ranking-row--seleccionable");
+  if (fila && (evento.key === "Enter" || evento.key === " ")) {
+    evento.preventDefault();
+    seleccionarTecnicoBateria(fila.dataset.nombre);
   }
 });
 el.resumenEncajados.addEventListener("click", () => {

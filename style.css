@@ -4285,3 +4285,41 @@ main {
     font-size: 16px;
   }
 }
+
+/* "Cambios de batería": destinos de los equipos del técnico elegido. */
+.bateria-destinos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -4px 0 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--panel-alt);
+}
+
+.bateria-destino {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.bateria-destino-n {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.bateria-destino.is-encaje { border-color: color-mix(in srgb, var(--good) 55%, transparent); }
+.bateria-destino.is-encaje .bateria-destino-n { color: var(--good); }
+.bateria-destino.is-pieza { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.bateria-destino.is-pieza .bateria-destino-n { color: var(--accent); }
+.bateria-destino.is-reparacion { border-color: rgba(94, 194, 241, 0.55); }
+.bateria-destino.is-reparacion .bateria-destino-n { color: #5ec2f1; }
+:root[data-theme="light"] .bateria-destino.is-reparacion .bateria-destino-n { color: #1f6f9c; }
+.bateria-destino.is-muertos { border-color: color-mix(in srgb, var(--bad, #e5534b) 55%, transparent); }
+.bateria-destino.is-muertos .bateria-destino-n { color: var(--bad, #e5534b); }
