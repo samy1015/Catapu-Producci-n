@@ -1163,8 +1163,8 @@ async function pulirEquipos(imeis: string[], pulidor: string) {
 // PIEZA, MUERTOS, REPARACION y DEVOLUCIONES (tablas de Excel)
 // ------------------------------------------------------------
 // Filas nuevas al final de la hoja. `armar` llena `valores` usando
-// `col("NOMBRE")` para ubicar columnas. N° (si la hoja lo tiene) sigue
-// al mayor que ya hay. `formatos`: {nombre de columna: formato}.
+// `col("NOMBRE")` para ubicar columnas. La columna N° de PIEZA/REPARACION
+// se ignora (no se lee ni se escribe). `formatos`: {nombre de columna: formato}.
 async function agregarFilas(
   hoja: string, cantidad: number,
   armar: (valores: Valores, col: (...nombres: string[]) => number, i: number) => void,
@@ -1172,14 +1172,11 @@ async function agregarFilas(
 ) {
   const cabecera = await cabeceraBD(hoja);
   const col = columnaDe(cabecera, hoja);
-  const iNumero = indiceEnCabecera(cabecera, "N°", "Nº");
-  let numero = iNumero === -1 ? 0 : await ultimoNumero(hoja);
   const fmt: Formatos = {};
   for (const [nombre, formato] of Object.entries(formatos)) fmt[col(nombre)] = formato;
   const nuevas: Cambio[] = [];
   for (let i = 0; i < cantidad; i++) {
     const valores: Valores = {};
-    if (iNumero !== -1) valores[iNumero] = ++numero;
     armar(valores, col, i);
     nuevas.push({ valores, formatos: fmt });
   }
@@ -1263,7 +1260,6 @@ async function retirarDeEspera(items: ItemCierre[]) {
       }
     }
   }
-  for (const hoja of cambiadas) await renumerar(hoja);
   if (cambiadas.length) await hayCambios(cambiadas);
   return total;
 }
@@ -1644,7 +1640,7 @@ const HOJAS_BD: Record<string, { tabla: string; campos: Campos; soloConDatos?: b
   [HOJA_PIEZA]: {
     tabla: "piezas", soloConDatos: true,
     campos: {
-      "N°": ["numero", "texto"], "Nº": ["numero", "texto"], "FECHA": ["fecha", "fecha"], "IMEI": ["imei", "texto"],
+      "FECHA": ["fecha", "fecha"], "IMEI": ["imei", "texto"],
       "MODELO": ["modelo", "texto"], "OBSERVACION": ["observacion", "texto"], "OBERVACION": ["observacion", "texto"],
       "OBSERVACIONES": ["observacion", "texto"], "LOTE": ["lote", "texto"], "RESPONSABLE": ["responsable", "texto"],
       "DIAS EN PIEZAS": ["dias", "texto"],
@@ -1653,7 +1649,7 @@ const HOJAS_BD: Record<string, { tabla: string; campos: Campos; soloConDatos?: b
   [HOJA_REPARACION]: {
     tabla: "reparacion", soloConDatos: true,
     campos: {
-      "N°": ["numero", "texto"], "Nº": ["numero", "texto"], "FECHA": ["fecha", "fecha"], "MODELO": ["modelo", "texto"],
+      "FECHA": ["fecha", "fecha"], "MODELO": ["modelo", "texto"],
       "IMEI": ["imei", "texto"], "FALLA": ["falla", "texto"], "RESPONSABLE": ["responsable", "texto"], "DIAS": ["dias", "texto"],
     },
   },
@@ -1801,33 +1797,9 @@ function columnaDe(cabecera: string[], hoja: string) {
   };
 }
 
-// Hojas con N° correlativo (PIEZA, REPARACION): después de borrar una
-// fila, el N° vuelve a ser 1, 2, 3… en el orden de las filas. Solo se
-// tocan las filas cuyo N° cambia (en la tabla y, por la cola, en el Excel,
-// después del borrado). Devuelve cuántas cambiaron.
-async function renumerar(hoja: string) {
-  const config = HOJAS_BD[hoja];
-  if (!Object.values(config.campos).some(([c]) => c === "numero")) return 0;
-  const iNumero = indiceEnCabecera(await cabeceraBD(hoja), "N°", "Nº");
-  if (iNumero === -1) return 0;
-  const filas: { fila: number; numero: string | null }[] =
-    (await bd(`${config.tabla}?hoja=eq.${enc(hoja)}&select=fila,numero&order=fila`)) || [];
-  const cambios: Cambio[] = [];
-  filas.forEach((f, k) => {
-    if (Number(f.numero) !== k + 1) cambios.push({ fila: f.fila, valores: { [iNumero]: k + 1 }, formatos: {} });
-  });
-  if (cambios.length) await guardar(hoja, { actualizar: cambios });
-  return cambios.length;
-}
-
-// N° más alto que ya tiene la hoja (0 si no lleva N°).
-async function ultimoNumero(hoja: string) {
-  const config = HOJAS_BD[hoja];
-  if (!Object.values(config.campos).some(([c]) => c === "numero")) return 0;
-  const filas: { numero: string }[] =
-    (await bd(`${config.tabla}?hoja=eq.${enc(hoja)}&numero=not.is.null&select=numero&order=fila.desc&limit=50`)) || [];
-  return Math.max(0, ...filas.map((f) => Number(f.numero) || 0));
-}
+// La columna N° de PIEZA y REPARACION se ignora: el dashboard no la lee
+// ni la escribe (antes se renumeraba al quitar equipos, y cada salida
+// reescribía el N° de todas las filas de abajo en el Excel).
 
 // Guarda en la tabla de `hoja`: `actualizar` cambia filas que ya existen
 // (fila de Excel + columnas a cambiar), `nuevas` agrega filas al final.
@@ -2459,6 +2431,9 @@ async function filasPorImeiDesdeBD(hoja: string, imeis: string[]) {
 // ---- Edición manual (emergencia, permiso accion.editar) ----
 // Se guarda en la base de datos; el Excel se actualiza por detrás.
 const COLUMNAS_NO_EDITABLES = ["DIAS", "DIAS EN PIEZAS"]; // fórmulas
+// N° de PIEZA/REPARACION: se ignora (ni se lee ni se escribe).
+const HOJAS_SIN_NUMERO = [HOJA_PIEZA, HOJA_REPARACION];
+const esColumnaNumero = (columna: string) => ["N°", "Nº"].includes(normalizarEncabezado(columna));
 
 // Texto escrito en el dashboard -> valor y formato de la celda, según la columna.
 function convertirValor(hoja: string, columna: string, valorTexto: string): { valor: Celda; formato: string | null } {
@@ -2500,6 +2475,7 @@ async function editarCelda(c: any) {
   const iCol = cabecera.findIndex((n) => n === columna);
   if (iCol === -1) throw new Error(`No existe la columna "${columna}" en "${hoja}".`);
   if (COLUMNAS_NO_EDITABLES.includes(normalizarEncabezado(columna))) throw new Error(`"${columna}" es una fórmula: no se edita a mano.`);
+  if (HOJAS_SIN_NUMERO.includes(hoja) && esColumnaNumero(columna)) throw new Error(`"${columna}" no se edita desde el dashboard.`);
   const { valor, formato } = convertirValor(hoja, columna, valorTexto);
 
   // ¿Sigue siendo el mismo equipo? (por si cambió desde que se cargó la tabla)
@@ -2517,7 +2493,7 @@ async function editarCelda(c: any) {
 }
 
 // Fila nueva escrita a mano en Equipos ({columna: texto}). FECHA vacía =
-// hoy; N° y DIAS EN PIEZAS se ponen solos.
+// hoy; DIAS EN PIEZAS se pone solo (N° se ignora).
 async function agregarFila(c: any) {
   const hoja = String(c.hoja || "");
   if (!HOJAS_BD[hoja]) throw new Error(`Hoja desconocida: "${hoja}".`);
@@ -2528,6 +2504,7 @@ async function agregarFila(c: any) {
   for (const [columna, bruto] of Object.entries(entrada)) {
     const t = String(bruto ?? "").trim();
     if (!t || COLUMNAS_NO_EDITABLES.includes(normalizarEncabezado(columna))) continue;
+    if (HOJAS_SIN_NUMERO.includes(hoja) && esColumnaNumero(columna)) continue;
     const j = cabecera.findIndex((n) => n === columna);
     if (j === -1) throw new Error(`No existe la columna "${columna}" en "${hoja}".`);
     const { valor, formato } = convertirValor(hoja, columna, t);
@@ -2541,8 +2518,6 @@ async function agregarFila(c: any) {
     valores[iFecha] = Math.floor(ahoraSerial());
     formatos[iFecha] = HOJAS_CON_TABLA.includes(hoja) ? FMT_FECHA_TABLA : FMT_FECHA;
   }
-  const iNumero = indiceEnCabecera(cabecera, "N°", "Nº");
-  if (iNumero !== -1 && valores[iNumero] === undefined) valores[iNumero] = (await ultimoNumero(hoja)) + 1;
   if (hoja === HOJA_PIEZA && iFecha !== -1) {
     const iDias = indiceEnCabecera(cabecera, "DIAS EN PIEZAS");
     if (iDias !== -1) valores[iDias] = formulaDiasEnPiezas(iFecha);
@@ -2576,7 +2551,6 @@ async function borrarFila(c: any, correo: string) {
     body: { p_tabla: tabla, p_hoja: hoja, p_fila: fila, p_imei: actual.imei ?? null, p_motivo: `MANUAL (${correo})` },
   });
   if (!borrada) throw new Error(`La fila ${fila} cambió mientras tanto. Presiona Actualizar y vuelve a intentar.`);
-  await renumerar(hoja);
   await hayCambios([hoja]);
   return { ok: true, hoja, fila };
 }

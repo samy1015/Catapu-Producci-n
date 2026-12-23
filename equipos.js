@@ -144,7 +144,7 @@
     // Buscar + filtros de columna, y el orden elegido (o lo más reciente arriba).
     const filas = ordenarFilas(datos, filasFiltradas(datos));
     const editable = edicion.activa && datos.editable && Array.isArray(datos.filasExcel);
-    const puedeEditar = datos.columnas.map((c) => editable && !NO_EDITABLES.includes(c.trim().toUpperCase()));
+    const puedeEditar = datos.columnas.map((c) => editable && !noEditable(hojaActiva, c));
     const filtrosHoja = filtrosDe(hojaActiva);
     const ordenHoja = orden[hojaActiva];
     const hayFiltros = Object.keys(filtrosHoja).length > 0;
@@ -465,6 +465,12 @@
   // función confirma antes que esa fila siga siendo el mismo equipo
   // (mismo IMEI).
   const NO_EDITABLES = ["DIAS", "DIAS EN PIEZAS"]; // fórmulas
+  // N° de PIEZA/REPARACION: el dashboard lo ignora (ni lo lee ni lo escribe).
+  const HOJAS_SIN_NUMERO = ["PIEZA", "REPARACION"];
+  const noEditable = (hoja, columna) => {
+    const n = columna.trim().toUpperCase();
+    return NO_EDITABLES.includes(n) || (HOJAS_SIN_NUMERO.includes(hoja) && (n === "N°" || n === "Nº"));
+  };
   const edicion = { activa: false, abierta: false, redibujarAlCerrar: false };
   const switchEdicion = document.getElementById("eq-modo-edicion");
   const avisoEdicion = document.getElementById("eq-aviso-edicion");
@@ -529,8 +535,8 @@
   }
 
   // ---- Agregar fila (modo edición) ----
-  // Un campo por columna de la hoja activa. FECHA vacía = hoy; N° y
-  // DIAS se ponen solos. Se guarda al final de la hoja.
+  // Un campo por columna de la hoja activa. FECHA vacía = hoy; DIAS se
+  // pone solo (N° de PIEZA/REPARACION se ignora). Se guarda al final de la hoja.
   const nueva = {
     form: document.getElementById("eq-nueva-fila"),
     titulo: document.getElementById("eq-nueva-fila-titulo"),
@@ -567,7 +573,7 @@
     nueva.hoja = hojaActiva;
     nueva.titulo.textContent = `Fila nueva en ${TITULOS[hojaActiva]}`;
     nueva.campos.innerHTML = datos.columnas
-      .filter((c) => c.trim() && !NO_EDITABLES.includes(normalizar(c)))
+      .filter((c) => c.trim() && !noEditable(hojaActiva, c))
       .map((c, k) => {
         const ayuda = ayudaColumna(c);
         return `<label class="control"><span class="control-label">${escaparHtml(c)}</span><input type="text" class="search-box" data-columna="${escaparHtml(c)}" id="eq-nf-${k}" autocomplete="off" placeholder="${escaparHtml(ayuda)}" /></label>`;
